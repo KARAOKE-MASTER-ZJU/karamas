@@ -22,13 +22,23 @@ struct AppLogger<R: Runtime> {
     files: Option<FileLogWriter>,
 }
 
+fn is_app_record(record: &Record<'_>) -> bool {
+    // target 可以自定义，来源按模块所属的 crate 判断。
+    matches!(
+        record
+            .module_path()
+            .and_then(|path| path.split("::").next()),
+        Some("karamas" | "karamas_lib" | "karamas_core")
+    )
+}
+
 impl<R: Runtime> Log for AppLogger<R> {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
         metadata.level() <= log::max_level()
     }
 
     fn log(&self, record: &Record<'_>) {
-        if !self.enabled(record.metadata()) {
+        if !self.enabled(record.metadata()) || !is_app_record(record) {
             return;
         }
         self.buffer.write(

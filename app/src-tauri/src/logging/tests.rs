@@ -1,5 +1,24 @@
-use super::LogBuffer;
+use super::{LogBuffer, is_app_record};
 use crate::models::LogLevel;
+
+#[test]
+fn only_app_records_are_retained_regardless_of_target() {
+    let accepts = |module_path, target| {
+        is_app_record(
+            &log::Record::builder()
+                .module_path(module_path)
+                .target(target)
+                .build(),
+        )
+    };
+
+    assert!(accepts(Some("karamas_core::cast::dlna"), "DLNA1080"));
+    assert!(accepts(Some("karamas_lib::commands::logging"), "frontend"));
+    assert!(accepts(Some("karamas"), "karamas"));
+    assert!(!accepts(Some("h2::codec::framed_read"), "h2::codec"));
+    assert!(!accepts(Some("karamas_core_extra::module"), "DLNA1080"));
+    assert!(!accepts(None, "frontend"));
+}
 
 #[test]
 fn display_limits_and_filters_do_not_discard_retained_logs() {
