@@ -84,7 +84,10 @@ impl PlaylistManager {
             .send()
             .await
             .map_err(|e| {
-                PartError::new("RESULT_UNKNOWN", format!("提交结果未知，请刷新确认：{e}"))
+                PartError::new(
+                    "RESULT_UNKNOWN",
+                    format!("修改分 P 时连接异常，请刷新确认是否生效：{e}"),
+                )
             })?;
         let status = response.status();
         if !status.is_success() {
@@ -98,7 +101,10 @@ impl PlaylistManager {
             ));
         }
         let json: serde_json::Value = response.json().await.map_err(|e| {
-            PartError::new("RESULT_UNKNOWN", format!("提交结果未知，请刷新确认：{e}"))
+            PartError::new(
+                "RESULT_UNKNOWN",
+                format!("读取分 P 修改结果失败，请刷新确认是否生效：{e}"),
+            )
         })?;
         if json["success"].as_bool() == Some(true) {
             Ok(true)
@@ -116,7 +122,10 @@ impl PlaylistManager {
                 }),
             ))
         } else {
-            Err(PartError::new("RESULT_UNKNOWN", "无效的提交响应，请刷新确认"))
+            Err(PartError::new(
+                "RESULT_UNKNOWN",
+                "房间返回异常，请刷新确认分 P 是否生效",
+            ))
         }
     }
 

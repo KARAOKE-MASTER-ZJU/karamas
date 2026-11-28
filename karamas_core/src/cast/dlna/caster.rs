@@ -427,7 +427,7 @@ impl Caster for DlnaCaster {
                 cache.retire_streams(cutoff);
             }
         }
-        log::info!(target: "DLNA1080", "原生 DLNA 定位指令返回: target={}s, command_ms={}, success={}（不代表画面已恢复）", secs, started.elapsed().as_millis(), result.is_ok());
+        log::info!(target: "DLNA1080", "原生 DLNA 定位指令返回: target={}s, command_ms={}, success={}", secs, started.elapsed().as_millis(), result.is_ok());
         result
     }
 

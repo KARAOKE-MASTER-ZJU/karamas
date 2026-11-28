@@ -84,7 +84,7 @@ async function updateRemoteControl(enabled: boolean) {
     notify(
       enabled
         ? `开启网页遥控失败：${errorMessage(error)}`
-        : `本地遥控已关闭，服务端清理未确认：${errorMessage(error)}`,
+        : `已关闭网页遥控，但通知房间失败：${errorMessage(error)}`,
       "error",
     );
   }

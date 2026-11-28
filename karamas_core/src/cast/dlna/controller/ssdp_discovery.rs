@@ -129,7 +129,7 @@ async fn probe_target(
     match socket.send_to(request.as_bytes(), destination).await {
         Ok(bytes) => {
             report.sent += 1;
-            log::debug!(target: "DLNA_SSDP", "UDP发送成功：目标={}，本地={}，目的={}，字节={}，序号=1；仅表示系统接受发送", target, local, destination, bytes);
+            log::debug!(target: "DLNA_SSDP", "UDP已发送：目标={}，本地={}，目的={}，字节={}，序号=1", target, local, destination, bytes);
         }
         Err(error) => {
             log::error!(target: "DLNA_SSDP", "UDP发送失败：目标={}，本地={}，错误={}", target, local, error);
@@ -145,7 +145,7 @@ async fn probe_target(
                 match socket.send_to(request.as_bytes(), destination).await {
                     Ok(bytes) => {
                         report.sent += 1;
-                        log::debug!(target: "DLNA_SSDP", "UDP发送成功：目标={}，本地={}，目的={}，字节={}，序号=2", target, local, destination, bytes);
+                        log::debug!(target: "DLNA_SSDP", "UDP已发送：目标={}，本地={}，目的={}，字节={}，序号=2", target, local, destination, bytes);
                     }
                     Err(error) => {
                         report.errors += 1;
