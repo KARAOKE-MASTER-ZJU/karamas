@@ -42,6 +42,7 @@ async fn server(
                 header.starts_with("POST /api/nextSong?roomId=test ")
                     || header.starts_with("GET /api/songListInfo?roomId=test&")
                     || header.starts_with("GET /api/songListInfo?roomId=test ")
+                    || header.starts_with("POST /api/editSong?roomId=test ")
                     || header.starts_with("POST /api/editCurrentSong?roomId=test ")
             );
             let length: usize = header
@@ -476,7 +477,7 @@ async fn part_edit_preserves_title_and_sync_replays_same_id_only_once() {
     let body = request(&mut requests).await;
     assert_eq!(
         body,
-        json!({"idArrayHash":"H0","song":{"id":"A","title":"A","url":second}})
+        json!({"songId":"A","patch":{"url":second}})
     );
     manager
         .sync_playlist(&mut callback, true)

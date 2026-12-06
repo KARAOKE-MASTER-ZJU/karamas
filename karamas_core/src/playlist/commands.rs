@@ -66,29 +66,41 @@ impl PlaylistManager {
         unchanged: bool,
     ) -> Result<bool, crate::playlist::parts::PartError> {
         use crate::playlist::parts::PartError;
-        // The room API atomically checks song ID and hash before publishing
-        // the edit. A second client-side read would not close that race.
         if unchanged {
             return Ok(false);
         }
-        let response = self
-            .client
-            .post(format!(
-                "{}/api/editCurrentSong",
-                self.url.trim_end_matches('/')
-            ))
-            .query(&[("roomId", &self.room_id)])
-            .json(&json!({"idArrayHash": song.room_hash, "song": {
-                "id": song.song_id, "title": song.song_title, "url": target_url,
-            }}))
-            .send()
+        let send = |path: &str, body: serde_json::Value| {
+            self.client
+                .post(format!("{}/api/{path}", self.url.trim_end_matches('/')))
+                .query(&[("roomId", &self.room_id)])
+                .json(&body)
+                .send()
+        };
+        let connection_error = |e: reqwest::Error| {
+            PartError::new(
+                "RESULT_UNKNOWN",
+                format!("修改分 P 时连接异常，请刷新确认是否生效：{e}"),
+            )
+        };
+        // editSong 按歌曲 ID 修改，切歌期间提交也只改这首歌。
+        let mut response = send(
+            "editSong",
+            json!({"songId": song.song_id, "patch": {"url": target_url}}),
+        )
+        .await
+        .map_err(connection_error)?;
+        // TODO(legacy-song-edit) 已弃用：点歌台 v0.8.0 及更早版本没有 /api/editSong。
+        // 不再兼容这些版本后，删除此回退和 CurrentSongSnapshot 的 song_title、room_hash。
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            response = send(
+                "editCurrentSong",
+                json!({"idArrayHash": song.room_hash, "song": {
+                    "id": song.song_id, "title": song.song_title, "url": target_url,
+                }}),
+            )
             .await
-            .map_err(|e| {
-                PartError::new(
-                    "RESULT_UNKNOWN",
-                    format!("修改分 P 时连接异常，请刷新确认是否生效：{e}"),
-                )
-            })?;
+            .map_err(connection_error)?;
+        }
         let status = response.status();
         if !status.is_success() {
             return Err(PartError::new(
