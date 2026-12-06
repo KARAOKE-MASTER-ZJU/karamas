@@ -15,7 +15,8 @@ pub struct EngineContext {
     pub server_port: u16,
     pub is_playing: AtomicBool,
     pub(super) volume: AtomicU32,
-    pub(super) volume_control: Mutex<()>,
+    /// 音量查询与设置串行；内含上次从设备读到的音量。
+    pub(super) volume_control: Mutex<Option<u32>>,
     pub(super) playback_lock: Arc<Mutex<()>>,
     /// 控制命令期间跳过采样；计数用于丢弃命令之前发出的查询。
     pub(super) progress_control: Mutex<u64>,

@@ -332,7 +332,7 @@ fn context(caster: Arc<dyn Caster>) -> EngineContext {
         server_port: 0,
         is_playing: AtomicBool::new(true),
         volume: std::sync::atomic::AtomicU32::new(0),
-        volume_control: Mutex::new(()),
+        volume_control: Mutex::new(None),
         playback_lock: Arc::new(Mutex::new(())),
         progress_control: Mutex::new(0),
         rt: tokio::runtime::Handle::current(),
@@ -626,4 +626,10 @@ async fn volume_commands_and_device_reports_share_the_playback_state() {
     *caster.volume_response.lock().await = Ok(Some(0));
     ctx.refresh_volume().await;
     assert_eq!(ctx.playback_state().await.volume, Some(0));
+
+    // 设备读回一直是同一个旧值时，不覆盖本地设置的音量。
+    caster.fail_volume.store(false, Ordering::SeqCst);
+    ctx.set_volume(40).await.unwrap();
+    ctx.refresh_volume().await;
+    assert_eq!(ctx.playback_state().await.volume, Some(40));
 }

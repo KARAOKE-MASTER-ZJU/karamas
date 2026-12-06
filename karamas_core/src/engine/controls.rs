@@ -291,9 +291,15 @@ impl EngineContext {
             return;
         }
         // 查询和设置串行，防止旧查询覆盖刚设置的音量。
-        let _control = self.volume_control.lock().await;
+        let mut last_read = self.volume_control.lock().await;
         if let Ok(Some(volume)) = self.caster.get_volume().await {
-            if self.volume.swap(volume.min(100), Ordering::SeqCst) != volume.min(100) {
+            let volume = volume.min(100);
+            // 默认以本地设置的音量为准，设备读回变化时才采信：
+            // 有的设备 SetVolume 生效，GetVolume 却一直回同一个旧值。
+            if last_read.replace(volume) == Some(volume) {
+                return;
+            }
+            if self.volume.swap(volume, Ordering::SeqCst) != volume {
                 super::remote::wake();
             }
         }
