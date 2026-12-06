@@ -116,7 +116,7 @@ impl DlnaController {
         on_device: impl FnMut(&DlnaDevice),
     ) -> Result<Vec<DlnaDevice>, rupnp::Error> {
         let started = Instant::now();
-        log::info!(target: "DLNA_DISCOVERY", "自动搜索开始：探测窗口=5s，描述超时=3s，并发=8");
+        log::info!(target: "DLNA_DISCOVERY", "自动搜索开始：并行进行主动探测和 SSDP 公告监听，描述超时=3s，并发=8");
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         let discovery = ssdp_discovery::discover_locations(move |location| {
             let _ = sender.send(location.to_owned());

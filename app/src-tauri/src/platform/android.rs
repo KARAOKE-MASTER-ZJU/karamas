@@ -79,6 +79,43 @@ pub fn init<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .build()
 }
 
+/// 扫描结束或被取消后释放本次持有的组播锁。
+pub(crate) struct SsdpMulticastGuard<R: tauri::Runtime>(tauri::AppHandle<R>);
+
+impl<R: tauri::Runtime> Drop for SsdpMulticastGuard<R> {
+    fn drop(&mut self) {
+        let app = self.0.clone();
+        tauri::async_runtime::spawn(async move {
+            let network = app.state::<AndroidPlatform<R>>();
+            if let Err(error) = network
+                .handle
+                .run_mobile_plugin_async::<()>("releaseSsdpMulticast", ())
+                .await
+            {
+                log::warn!(target: "ANDROID_NETWORK", "释放 SSDP 组播锁失败：{error}");
+            }
+        });
+    }
+}
+
+pub(crate) async fn acquire_ssdp_multicast<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Option<SsdpMulticastGuard<R>> {
+    let network = app.state::<AndroidPlatform<R>>();
+    match network
+        .handle
+        .run_mobile_plugin_async::<()>("acquireSsdpMulticast", ())
+        .await
+    {
+        Ok(()) => Some(SsdpMulticastGuard(app.clone())),
+        Err(error) => {
+            // 锁不可用时照常主动搜索，有些设备仍能进行单播应答。
+            log::warn!(target: "ANDROID_NETWORK", "获取 SSDP 组播锁失败：{error}");
+            None
+        }
+    }
+}
+
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 struct NetworkInfo {

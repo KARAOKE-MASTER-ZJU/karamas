@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -98,6 +99,36 @@ class CastingPlatformPlugin(private val activity: Activity) : Plugin(activity) {
 
     private val pendingPermissions = mutableListOf<PendingPermission>()
     private val startingServices = mutableSetOf<Invoke>()
+    private var ssdpMulticastLock: WifiManager.MulticastLock? = null
+
+    // Android 的 Wi-Fi 默认可能丢弃组播包。只在 DLNA 扫描期间放行。
+    @Command
+    @Synchronized
+    fun acquireSsdpMulticast(invoke: Invoke) {
+        try {
+            val lock = ssdpMulticastLock ?: run {
+                val wifi = activity.applicationContext.getSystemService(WifiManager::class.java)
+                    ?: error("无法访问 Wi-Fi 服务")
+                wifi.createMulticastLock("KARAMAS:SSDP")
+            }
+            lock.acquire()
+            ssdpMulticastLock = lock
+            invoke.resolve()
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "无法接收 Wi-Fi 组播")
+        }
+    }
+
+    @Command
+    @Synchronized
+    fun releaseSsdpMulticast(invoke: Invoke) {
+        val lock = ssdpMulticastLock
+        if (lock != null && lock.isHeld) {
+            lock.release()
+            if (!lock.isHeld) ssdpMulticastLock = null
+        }
+        invoke.resolve()
+    }
 
     private fun hasLocalNetworkAccess(): Boolean =
         Build.VERSION.SDK_INT < 37 || activity.applicationInfo.targetSdkVersion < 37 ||
@@ -210,7 +241,12 @@ class CastingPlatformPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    @Synchronized
     override fun onDestroy(activity: AppCompatActivity) {
+        ssdpMulticastLock?.let { lock ->
+            while (lock.isHeld) lock.release()
+        }
+        ssdpMulticastLock = null
         val requests = pendingPermissions.map { it.invoke } + startingServices
         pendingPermissions.clear()
         startingServices.clear()

@@ -257,3 +257,29 @@ async fn parallel_interfaces_notify_once_even_when_another_interface_fails() {
         "跨接口和跨目标的重复地址只能通知一次"
     );
 }
+
+#[test]
+fn announces_renderers_only_while_they_are_online() {
+    let announce = |nt, nts, location| {
+        format!("NOTIFY * HTTP/1.1\r\nnT: {nt}\r\nnts: {nts}\r\nlocation: {location}\r\n\r\n")
+    };
+    let renderer = "urn:schemas-upnp-org:device:MediaRenderer:1";
+    let location = "http://192.0.2.2:49152/description.xml";
+    assert_eq!(
+        announcements::parse_announcement(announce(renderer, "ssdp:alive", location).as_bytes()),
+        Some(location)
+    );
+    let transport = "urn:schemas-upnp-org:service:AVTransport:2";
+    assert_eq!(
+        announcements::parse_announcement(announce(transport, "ssdp:alive", location).as_bytes()),
+        Some(location)
+    );
+    for packet in [
+        announce(renderer, "ssdp:byebye", location),
+        announce("upnp:rootdevice", "ssdp:alive", location),
+        announce(renderer, "ssdp:alive", "file:///description.xml"),
+        response(location),
+    ] {
+        assert_eq!(announcements::parse_announcement(packet.as_bytes()), None);
+    }
+}

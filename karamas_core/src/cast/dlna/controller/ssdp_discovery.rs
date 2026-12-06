@@ -1,4 +1,6 @@
-//! 在各个可用 IPv4 网卡上并行发送 M-SEARCH，逐个通知新发现的地址。
+//! 在可用 IPv4 网卡上并行主动搜索并监听 SSDP 上线公告。
+
+mod announcements;
 use super::discovery::discovery_endpoint;
 use getifaddrs::{Interface, InterfaceFlags};
 use socket2::SockRef;
@@ -94,12 +96,16 @@ fn parse_reply(bytes: &[u8]) -> Result<Reply<'_>, &'static str> {
             usn = value;
         }
     }
+    Ok(Reply { location: description_location(location)?, st, usn })
+}
+
+fn description_location(location: Option<&str>) -> Result<&str, &'static str> {
     let location = location.filter(|v| !v.is_empty()).ok_or("缺少LOCATION响应头")?;
     let url = url::Url::parse(location).map_err(|_| "LOCATION不是有效URL")?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return Err("LOCATION不是HTTP(S)设备描述地址");
     }
-    Ok(Reply { location, st, usn })
+    Ok(location)
 }
 
 /// 将日志字段中的控制字符过滤掉，并限制长度为200个字符
@@ -218,7 +224,7 @@ pub(super) async fn discover_locations(
     .map(|_| ())
 }
 
-/// 各网卡同时搜索所有目标；跨网卡、跨目标的重复地址只通知一次。
+/// 并行搜索所有网卡并接收公告，同一个设备描述地址只通知一次。
 async fn search_interfaces(
     interfaces: &[DiscoveryInterface],
     destination: SocketAddr,
@@ -260,7 +266,16 @@ async fn search_interfaces(
             });
         }
     }
-    let results = futures::future::join_all(probes).await;
+    let announcements = async {
+        if let SocketAddr::V4(group) = destination
+            && group.ip().is_multicast()
+            && let Err(error) = announcements::listen(interfaces, group, &notify_location).await
+        {
+            // UDP 1900 不可用时，仍保留原来的主动搜索结果。
+            log::warn!(target: "DLNA_SSDP", "监听 SSDP 公告失败：{}", error);
+        }
+    };
+    let (_, results) = tokio::join!(announcements, futures::future::join_all(probes));
     let mut failed = 0;
     let mut first_error = None;
     for (interface, target, result) in results {

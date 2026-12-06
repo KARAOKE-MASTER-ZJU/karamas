@@ -12,6 +12,9 @@ pub async fn discover_dlna_devices<R: tauri::Runtime>(
     on_device: Channel<DlnaDeviceInfo>,
 ) -> CommandResult<Vec<DlnaDeviceInfo>> {
     crate::platform::ensure_network_access(&app).await?;
+    #[cfg(target_os = "android")]
+    let _multicast = crate::platform::android::acquire_ssdp_multicast(&app).await;
+
     Ok(
         karamas_core::discover_devices_with_updates_core(move |device| {
             let _ = on_device.send(DlnaDeviceInfo {
