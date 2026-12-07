@@ -1,11 +1,11 @@
-use super::PlaylistManager;
+use super::{PlaylistManager, auto_next::SwitchState};
 use crate::engine::remote::{RemoteControl, RemoteStatus};
 use futures_util::{SinkExt, StreamExt};
 use log::{debug, error, info, warn};
 use serde_json::Value;
 use std::sync::Arc;
 use std::{env, future::Future, pin::Pin, time::Duration};
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use url::Url;
 
@@ -82,10 +82,53 @@ impl PlaylistManager {
             }
         };
         if song != *last_handled_song {
+            // 房间换了歌，未完成的乐观切歌请求不再需要。
+            self.progress_gate.lock().await.auto_next.cancel_switch();
+            *self.switch_state.lock().unwrap_or_else(|e| e.into_inner()) = SwitchState::Idle;
+            // 设备已在放这首（乐观切歌）时，update_playback 不会重新投屏。
             if let Some((_, url)) = &song {
                 f_on_update(url.clone()).await;
             }
             *last_handled_song = song;
+            return Ok(());
+        }
+        // 房间仍是原来的歌，但乐观切歌未确认：设备在放的歌与房间不一致。
+        let unconfirmed = {
+            let mut state = self.switch_state.lock().unwrap_or_else(|e| e.into_inner());
+            match *state {
+                SwitchState::Unconfirmed { renext } => {
+                    *state = SwitchState::Idle;
+                    Some(renext)
+                }
+                _ => None,
+            }
+        };
+        let Some(renext) = unconfirmed else { return Ok(()) };
+        let mut gate = self.progress_gate.lock().await;
+        if gate.song() == song {
+            return Ok(());
+        }
+        if renext {
+            // 用最新歌单再请求一次下一首，房间切走后按换歌处理。
+            info!("乐观切歌未确认，用最新歌单再请求一次下一首");
+            *self.switch_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                SwitchState::Requesting { renext: false };
+            let hash = self.current_hash().await;
+            gate.auto_next.start_switch(
+                self.switch_request(true, &hash),
+                self.switch_state.clone(),
+                self.sync_wakeup.clone(),
+                &tokio::runtime::Handle::current(),
+            );
+            return Ok(());
+        }
+        // 仍未切走：设备回到房间当前的歌。
+        warn!("切歌未能生效，重新投屏房间当前歌曲");
+        let room = self.room_song.lock().await.clone();
+        gate.switch_to(room.as_ref());
+        drop(gate);
+        if let Some(room) = room {
+            f_on_update(room.url).await;
         }
         Ok(())
     }
@@ -111,7 +154,7 @@ impl PlaylistManager {
                 .and_then(|s| s.parse::<u64>().ok())
                 .unwrap_or(30);
             info!("心跳间隔: {} 秒", interval_secs);
-            let sync_requested = Notify::new();
+            let sync_requested = self_clone.sync_wakeup.clone();
             // 歌单与起播仍串行处理，耗时操作不挡住同一连接上的遥控消息。
             let playlist_sync = async {
                 loop {
@@ -299,7 +342,10 @@ impl PlaylistManager {
         runtime.spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_millis(300));
             loop {
-                interval.tick().await;
+                tokio::select! {
+                    _ = interval.tick() => {}
+                    _ = self_clone.sync_wakeup.notified() => {}
+                }
                 if let Err(e) = self_clone.sync_playlist(&mut f_on_update, true).await {
                     error!("定时更新播放列表失败: {}", e);
                 }

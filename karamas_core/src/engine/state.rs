@@ -79,10 +79,10 @@ impl EngineContext {
         }
         let gate = self.playlist_manager.progress_gate.clone();
         if let Ok(mut gate) = gate.try_lock() {
-            gate.auto_next.cancel_pending_request();
+            gate.auto_next.cancel_all_requests();
         } else {
             self.rt.spawn(async move {
-                gate.lock().await.auto_next.cancel_pending_request();
+                gate.lock().await.auto_next.cancel_all_requests();
             });
         }
     }

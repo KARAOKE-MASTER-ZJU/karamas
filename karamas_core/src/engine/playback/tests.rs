@@ -320,8 +320,8 @@ async fn reported_pause_drives_display_and_next_toggle_while_other_casters_keep_
     assert_eq!(sample_progress(&ctx).await, (0, 180));
 }
 
-fn context(caster: Arc<dyn Caster>) -> EngineContext {
-    EngineContext {
+fn context(caster: Arc<dyn Caster>) -> Arc<EngineContext> {
+    Arc::new(EngineContext {
         caster,
         playlist_manager: crate::playlist::PlaylistManager::new(
             "http://127.0.0.1:1",
@@ -339,7 +339,7 @@ fn context(caster: Arc<dyn Caster>) -> EngineContext {
         tasks: std::sync::Mutex::new(vec![]),
         stopped: AtomicBool::new(false),
         remote_control: None,
-    }
+    })
 }
 
 // 设备查询迟迟不返回时，独立采样仍须更新显示并触发末尾切歌；暂停时保留切歌机会。
@@ -354,7 +354,7 @@ async fn pending_device_query_does_not_block_progress_or_auto_next() {
         is_playing: false,
         ended: None,
     });
-    let ctx = Arc::new(context(caster.clone()));
+    let ctx = context(caster.clone());
     {
         let mut gate = ctx.playlist_manager.progress_gate.lock().await;
         gate.update_song(Some("A".into()), Some("A".into()));
@@ -398,7 +398,7 @@ async fn pending_device_query_does_not_block_progress_or_auto_next() {
     gate.auto_next.cancel_pending_request();
 }
 
-async fn playing_session(current: u32) -> (Arc<TestCaster>, EngineContext) {
+async fn playing_session(current: u32) -> (Arc<TestCaster>, Arc<EngineContext>) {
     let caster = Arc::new(TestCaster::new(false, false));
     *caster.progress_response.lock().await = Some(Ok(Progress {
         current_secs: current,
@@ -632,4 +632,14 @@ async fn volume_commands_and_device_reports_share_the_playback_state() {
     ctx.set_volume(40).await.unwrap();
     ctx.refresh_volume().await;
     assert_eq!(ctx.playback_state().await.volume, Some(40));
+}
+
+// 乐观切歌时设备已先放上下一首，房间确认换到这首后不能再投屏一次。
+#[tokio::test]
+async fn room_confirming_the_song_already_playing_does_not_recast() {
+    let (caster, ctx) = playing_session(30).await;
+    tokio::time::timeout(Duration::from_secs(1), update_playback(&ctx, "A".into()))
+        .await
+        .expect("已确认播放的歌不能等待设备");
+    assert!(caster.songs.lock().await.is_empty());
 }

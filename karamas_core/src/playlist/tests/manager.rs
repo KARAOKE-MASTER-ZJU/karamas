@@ -1,5 +1,5 @@
 use super::*;
-use crate::playlist::auto_next::AutoNextSong;
+use crate::playlist::auto_next::{AutoNextSong, SwitchState};
 use serde_json::json;
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -490,5 +490,70 @@ async fn part_edit_preserves_title_and_sync_replays_same_id_only_once() {
         .await
         .unwrap();
     assert!(received.try_recv().is_err());
+    server.abort();
+}
+
+fn playlist_with_next(hash: &str, id: &str, url: &str, next: (&str, &str)) -> serde_json::Value {
+    let mut list = playlist(hash, id, url);
+    list["list"]["queued"] = json!([{"id": next.0, "url": next.1, "title": next.0}]);
+    list
+}
+
+// 与 sample_progress 相同：用记下的 hash 请求，设备先换到下一首。
+async fn start_optimistic_switch(manager: &PlaylistManager) {
+    let (next, hash) = manager.take_next_song().unwrap();
+    *manager.switch_state.lock().unwrap() = SwitchState::Requesting { renext: true };
+    let mut gate = manager.progress_gate.lock().await;
+    gate.auto_next.start_switch(
+        manager.switch_request(true, &hash),
+        manager.switch_state.clone(),
+        manager.sync_wakeup.clone(),
+        &tokio::runtime::Handle::current(),
+    );
+    gate.switch_to(Some(&next));
+}
+
+// 乐观切歌未确认、房间仍是原来的歌时，不能立刻重放原来的歌：
+// 先用最新歌单再请求一次下一首，仍未切走才让设备回到房间当前的歌。
+#[tokio::test]
+async fn unconfirmed_switch_requests_next_again_before_recasting_room_song() {
+    let (manager, mut requests, server) = server(vec![
+        Some((200, playlist_with_next("H0", "A", "BV-A", ("B", "BV-B")))),
+        Some((200, json!({"success":false,"code":"REJECT"}))),
+        Some((200, playlist_with_next("H1", "A", "BV-A", ("C", "BV-C")))),
+        Some((200, json!({"success":false,"code":"REJECT"}))),
+        Some((200, json!({"changed":false,"hash":"H1"}))),
+    ])
+    .await;
+    let (played, mut received) = mpsc::unbounded_channel();
+    let mut callback = |url: String| -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let manager = manager.clone();
+        let played = played.clone();
+        Box::pin(async move {
+            confirm_play(&manager, false).await;
+            played.send(url).unwrap();
+        })
+    };
+    manager.sync_playlist(&mut callback, true).await.unwrap();
+    request(&mut requests).await;
+    assert_eq!(received.try_recv().unwrap(), "BV-A");
+
+    start_optimistic_switch(&manager).await;
+    assert_eq!(request(&mut requests).await["idArrayHash"], "H0");
+    tokio::time::timeout(Duration::from_secs(5), manager.sync_wakeup.notified())
+        .await
+        .unwrap();
+    manager.sync_playlist(&mut callback, true).await.unwrap();
+    request(&mut requests).await;
+    assert!(received.try_recv().is_err(), "第一次未确认时不能重放 A");
+    assert_eq!(request(&mut requests).await["idArrayHash"], "H1");
+
+    tokio::time::timeout(Duration::from_secs(5), manager.sync_wakeup.notified())
+        .await
+        .unwrap();
+    manager.sync_playlist(&mut callback, true).await.unwrap();
+    request(&mut requests).await;
+    assert_eq!(received.try_recv().unwrap(), "BV-A");
+    no_more_requests(&mut requests).await;
     server.abort();
 }

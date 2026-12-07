@@ -1,10 +1,57 @@
-use crate::playlist::progress_gate::ProgressGate;
+use crate::playlist::{auto_next::SwitchState, progress_gate::ProgressGate};
 use log::{info, trace};
 use reqwest::Client;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 pub(super) type PlaylistSong = (Option<String>, String);
+
+/// 歌单里的一首歌：ID、播放用的地址、标题和点歌人。
+#[derive(Clone, Debug)]
+pub(crate) struct SongEntry {
+    pub id: Option<String>,
+    pub url: String,
+    pub title: Option<String>,
+    pub added_by: Option<String>,
+}
+
+impl SongEntry {
+    /// 用于比较是否同一首歌的 ID 和地址。
+    pub(crate) fn key(&self) -> PlaylistSong {
+        (self.id.clone(), self.url.clone())
+    }
+
+    fn from_json(song: &serde_json::Value) -> Option<Self> {
+        Some(Self {
+            id: song["id"].as_str().map(str::to_owned),
+            url: song_key(song["url"].as_str()?),
+            title: song["title"].as_str().map(str::to_owned),
+            added_by: song["addedBy"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned),
+        })
+    }
+}
+
+/// 把房间歌曲链接转成播放和比较用的地址。
+fn song_key(url: &str) -> String {
+    if let Ok((bvid, page)) = crate::sources::bilibili::parse_bilibili_video(url) {
+        return format!("{bvid}-page{page}");
+    }
+
+    // 提取 bilibili://video/ 后面的部分
+    if let Some(start) = url.find("bilibili://video/") {
+        let after_prefix = &url[start + "bilibili://video/".len()..];
+        after_prefix.to_string().replace("?", "-").replace("=", "") // 保持原有 bilibili 逻辑
+    } else if url.starts_with("http") {
+        // 如果是直接链接，不做任何替换，保持完整参数
+        url.to_string()
+    } else {
+        url.to_string().replace("?", "-").replace("=", "")
+    }
+}
 
 #[derive(Clone)]
 pub struct PlaylistManager {
@@ -13,7 +60,13 @@ pub struct PlaylistManager {
     pub(super) client: Client,
     pub(super) hash: Arc<Mutex<Option<String>>>,
     /// 房间歌单的当前歌曲；设备正在播放的歌记录在 progress_gate。
-    pub(super) room_song: Arc<Mutex<Option<PlaylistSong>>>,
+    pub(super) room_song: Arc<Mutex<Option<SongEntry>>>,
+    /// 房间待唱队首和当时的歌单 hash，供乐观切歌使用；取走后等下次同步再写入。
+    pub(super) next_song: Arc<std::sync::Mutex<Option<(SongEntry, String)>>>,
+    /// 乐观切歌请求的状态。
+    pub(crate) switch_state: Arc<std::sync::Mutex<SwitchState>>,
+    /// 唤醒后台歌单同步。
+    pub(crate) sync_wakeup: Arc<Notify>,
     pub(super) queued_count: Arc<Mutex<usize>>,
     pub(super) sung_count: Arc<Mutex<usize>>,
     pub(super) sync_error: Arc<Mutex<Option<String>>>,
@@ -36,6 +89,9 @@ impl PlaylistManager {
             client,
             hash: Arc::new(Mutex::new(None)),
             room_song: Arc::new(Mutex::new(None)),
+            next_song: Arc::new(std::sync::Mutex::new(None)),
+            switch_state: Arc::new(std::sync::Mutex::new(SwitchState::Idle)),
+            sync_wakeup: Arc::new(Notify::new()),
             queued_count: Arc::new(Mutex::new(0)),
             sung_count: Arc::new(Mutex::new(0)),
             sync_error: Arc::new(Mutex::new(None)),
@@ -85,7 +141,7 @@ impl PlaylistManager {
 
         if !changed {
             trace!("播放列表未改变，跳过更新");
-            return Ok(self.room_song.lock().await.clone());
+            return Ok(self.room_song.lock().await.as_ref().map(SongEntry::key));
         }
 
         // 获取新的 hash 值
@@ -94,62 +150,46 @@ impl PlaylistManager {
             .unwrap_or("EMPTY_LIST_HASH")
             .to_string();
 
-        let extract_bv_function = |url: &str| {
-            if let Ok((bvid, page)) = crate::sources::bilibili::parse_bilibili_video(url) {
-                return format!("{bvid}-page{page}");
-            }
-
-            // 提取 bilibili://video/ 后面的部分
-            if let Some(start) = url.find("bilibili://video/") {
-                let after_prefix = &url[start + "bilibili://video/".len()..];
-                after_prefix.to_string().replace("?", "-").replace("=", "") // 保持原有 bilibili 逻辑
-            } else if url.starts_with("http") {
-                // 如果是直接链接，不做任何替换，保持完整参数
-                url.to_string()
-            } else {
-                url.to_string().replace("?", "-").replace("=", "")
-            }
-        };
-        let singing_title: Option<String> = resp_json["list"]["singing"]["title"]
-            .as_str()
-            .map(|s| s.to_string());
-        let singing_added_by = resp_json["list"]["singing"]["addedBy"]
-            .as_str()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned);
-
-        // 当前正在演唱的歌曲：list.singing.url
-        let singing_url: Option<String> = resp_json["list"]["singing"]["url"]
-            .as_str()
-            .map(extract_bv_function);
+        let list = &resp_json["list"];
+        let room = SongEntry::from_json(&list["singing"]);
+        let next = list["queued"]
+            .as_array()
+            .and_then(|songs| songs.first())
+            .and_then(SongEntry::from_json)
+            .filter(|song| song.id.is_some());
 
         info!("新的hash: {}", new_hash);
 
         // 获取队列中还有多少首歌未播和多少歌已播
-        let queued_count = resp_json["list"]["queued"].as_array().map_or(0, Vec::len);
-        let sung_count = resp_json["list"]["sung"].as_array().map_or(0, Vec::len);
+        let queued_count = list["queued"].as_array().map_or(0, Vec::len);
+        let sung_count = list["sung"].as_array().map_or(0, Vec::len);
 
-        let singing_id = resp_json["list"]["singing"]["id"]
-            .as_str().map(str::to_owned);
-        let song = singing_url.map(|url| (singing_id, url));
+        let song = room.as_ref().map(SongEntry::key);
         let mut gate = self.progress_gate.lock().await;
         let mut room_song = self.room_song.lock().await;
-        if *room_song != song {
-            // 房间换歌时设备随之换歌。与发布新 hash 在同一把锁内屏蔽旧进度，
-            // 所有同步路径（包括心跳）都经过这里。
-            let (id, url) = song.clone().unzip();
-            gate.update_song(id.flatten(), url);
+        if room_song.as_ref().map(SongEntry::key) != song {
+            // 房间换歌时设备随之换歌；设备已在放这首（乐观切歌）时不受影响。
+            // 与发布新 hash 在同一把锁内屏蔽旧进度，所有同步路径（包括心跳）都经过这里。
+            gate.switch_to(room.as_ref());
+        } else if let Some(room) = room.as_ref().filter(|_| gate.song() == song) {
+            gate.set_details(room.title.clone(), room.added_by.clone());
         }
-        if gate.song() == song {
-            gate.set_details(singing_title, singing_added_by);
-        }
-        *room_song = song.clone();
+        *room_song = room;
+        *self.next_song.lock().unwrap_or_else(|e| e.into_inner()) =
+            next.map(|next| (next, new_hash.clone()));
         *self.hash.lock().await = Some(new_hash);
         *self.queued_count.lock().await = queued_count;
         *self.sung_count.lock().await = sung_count;
 
         Ok(song)
+    }
+
+    /// 取走待唱队首和记下它时的 hash；用这个 hash 切歌，房间切上的就是这首。
+    pub(crate) fn take_next_song(&self) -> Option<(SongEntry, String)> {
+        self.next_song
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     /// 读取重试耗尽后的歌单错误；同步成功后清除。

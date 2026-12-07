@@ -79,6 +79,21 @@ impl ProgressGate {
         self.added_by.clone()
     }
 
+    /// 设备换到指定歌曲；与当前歌不同时屏蔽旧进度。
+    pub(crate) fn switch_to(&mut self, song: Option<&crate::playlist::manager::SongEntry>) {
+        let (id, url) = song.map(|song| song.key()).unzip();
+        self.update_song(id.flatten(), url);
+        if let Some(song) = song {
+            self.set_details(song.title.clone(), song.added_by.clone());
+        }
+    }
+
+    /// 设备已确认在播放这首歌。
+    pub(crate) fn is_confirmed(&self, url: &str) -> bool {
+        self.song.as_ref().is_some_and(|(_, current)| current == url)
+            && matches!(self.phase, Phase::Ready | Phase::ProtectingUntil(_))
+    }
+
     /// 更新设备当前歌曲的标题和点歌人，不影响播放确认。
     pub(crate) fn set_details(&mut self, title: Option<String>, added_by: Option<String>) {
         self.title = title;

@@ -38,7 +38,15 @@ pub async fn get_current_progress() -> (i32, i32) {
 pub(super) async fn update_playback(ctx: &EngineContext, video_url: String) {
     let _playback = ctx.playback_lock.lock().await;
     let gate = &ctx.playlist_manager.progress_gate;
-    let Some(token) = gate.lock().await.play_token(&video_url) else {
+    let token = {
+        let gate = gate.lock().await;
+        // 乐观切歌时设备已先放上这首，房间确认后不再重新投屏。
+        if gate.is_confirmed(&video_url) {
+            return;
+        }
+        gate.play_token(&video_url)
+    };
+    let Some(token) = token else {
         return;
     };
     info!("通知设备准备拉取路径: {}", video_url);
@@ -51,7 +59,7 @@ pub(super) async fn update_playback(ctx: &EngineContext, video_url: String) {
     super::remote::wake();
 }
 
-pub(super) async fn sample_progress(ctx: &EngineContext) -> (i32, i32) {
+pub(super) async fn sample_progress(ctx: &Arc<EngineContext>) -> (i32, i32) {
     let Ok(control) = ctx.progress_control.try_lock() else {
         return (-1, -1);
     };
@@ -139,8 +147,27 @@ pub(super) async fn sample_progress(ctx: &EngineContext) -> (i32, i32) {
     if should_advance {
         info!("歌曲即将结束，启动一次自动切歌任务");
         ctx.caster.freeze_progress();
-        gate.auto_next
-            .start_request(ctx.playlist_manager.clone(), hash, &ctx.rt);
+        let manager = &ctx.playlist_manager;
+        match manager.take_next_song() {
+            // 已知下一首：用记下它时的 hash 请求，房间切上的就是这首；
+            // 设备不等房间确认，先换到这首起播。
+            Some((next, next_hash)) => {
+                *manager.switch_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                    crate::playlist::auto_next::SwitchState::Requesting { renext: true };
+                gate.auto_next.start_switch(
+                    manager.switch_request(true, &next_hash),
+                    manager.switch_state.clone(),
+                    manager.sync_wakeup.clone(),
+                    &ctx.rt,
+                );
+                gate.switch_to(Some(&next));
+                let session = ctx.clone();
+                let _ = ctx.spawn_task(async move {
+                    update_playback(&session, next.url).await;
+                });
+            }
+            None => gate.auto_next.start_request(manager.clone(), hash, &ctx.rt),
+        }
     }
     (current, total)
 }

@@ -199,9 +199,10 @@ impl PlaylistManager {
             .await
             .map_err(|e| SwitchSongError::Retryable(format!("解析JSON失败: {}", e)))?;
 
-        // 同一 request-id 已被点歌台处理过，说明之前的请求已生效。
-        if resp_json["duplicated"].as_bool() == Some(true) {
-            return Ok(());
+        // 重复请求时，新版点歌台重放首次结果，以 success 为准；首次仍在处理时稍后再试。
+        // 旧版点歌台只回 duplicated，无法区分首次是否生效，按未确认处理。
+        if resp_json["pending"].as_bool() == Some(true) {
+            return Err(SwitchSongError::Retryable("点歌台仍在处理同一请求".into()));
         }
         if !resp_json["success"].as_bool().unwrap_or(false) {
             return Err(SwitchSongError::Rejected(format!("请求失败: {}", resp_json)));
