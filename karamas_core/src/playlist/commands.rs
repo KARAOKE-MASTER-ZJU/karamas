@@ -172,9 +172,13 @@ impl PlaylistManager {
     }
 
     /// 构建携带歌单 hash 的切歌请求。
+    /// 重试时克隆同一请求，沿用同一个 request-id，点歌台据此忽略重复切歌。
     pub(crate) fn switch_request(&self, next: bool, hash: &str) -> reqwest::RequestBuilder {
         let url = format!("{}/api/{}Song?roomId={}", self.url, if next {"next"} else {"prev"}, self.room_id);
-        self.client.post(url).json(&json!({"idArrayHash": hash}))
+        self.client
+            .post(url)
+            .header("request-id", uuid::Uuid::new_v4().to_string())
+            .json(&json!({"idArrayHash": hash}))
     }
 
     /// 发送切歌请求，区分可重试错误和请求拒绝。
@@ -195,6 +199,10 @@ impl PlaylistManager {
             .await
             .map_err(|e| SwitchSongError::Retryable(format!("解析JSON失败: {}", e)))?;
 
+        // 同一 request-id 已被点歌台处理过，说明之前的请求已生效。
+        if resp_json["duplicated"].as_bool() == Some(true) {
+            return Ok(());
+        }
         if !resp_json["success"].as_bool().unwrap_or(false) {
             return Err(SwitchSongError::Rejected(format!("请求失败: {}", resp_json)));
         }
