@@ -98,8 +98,8 @@ impl EngineContext {
         EnginePlaybackState {
             song_id: song.as_ref().and_then(|(id, _)| id.clone()),
             song_url: song.map(|(_, url)| url),
-            title: self.playlist_manager.get_song_title().await,
-            added_by: self.playlist_manager.get_song_added_by().await,
+            title: gate.title(),
+            added_by: gate.added_by(),
             playlist_sync_error: self.playlist_manager.get_sync_error().await,
             current_secs: u32::try_from(current).ok(),
             total_secs: u32::try_from(total).ok().filter(|&seconds| seconds > 0),

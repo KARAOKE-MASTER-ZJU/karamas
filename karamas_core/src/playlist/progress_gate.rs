@@ -13,9 +13,12 @@ enum Phase {
 
 /// A successful device play response starts a bounded DLNA protection window.
 /// Simulated progress can be trusted immediately after that response.
+/// 同时记录设备正在播放（或正要播放）的歌曲，与房间歌单的当前歌分开。
 #[derive(Default)]
 pub(crate) struct ProgressGate {
     song: Option<(Option<String>, String)>,
+    title: Option<String>,
+    added_by: Option<String>,
     last_current: Option<i32>,
     progress: Option<(i32, i32)>,
     baseline: Option<i32>,
@@ -61,12 +64,28 @@ impl ProgressGate {
         }
     }
 
-    /// 读取当前歌曲的 ID 和地址。
+    /// 读取设备当前歌曲的 ID 和地址。
     pub(crate) fn song(&self) -> Option<(Option<String>, String)> {
         self.song.clone()
     }
 
-    /// 更新当前歌曲，并在歌曲变化时屏蔽旧播放进度。
+    /// 读取设备当前歌曲的标题。
+    pub(crate) fn title(&self) -> Option<String> {
+        self.title.clone()
+    }
+
+    /// 读取设备当前歌曲的点歌人。
+    pub(crate) fn added_by(&self) -> Option<String> {
+        self.added_by.clone()
+    }
+
+    /// 更新设备当前歌曲的标题和点歌人，不影响播放确认。
+    pub(crate) fn set_details(&mut self, title: Option<String>, added_by: Option<String>) {
+        self.title = title;
+        self.added_by = added_by;
+    }
+
+    /// 更新设备当前歌曲，并在歌曲变化时屏蔽旧播放进度。
     pub(crate) fn update_song(&mut self, id: Option<String>, url: Option<String>) {
         let song = url.map(|url| (id, url));
         if song != self.song {
@@ -76,6 +95,8 @@ impl ProgressGate {
             }
             self.phase = Phase::AwaitingCommand;
             self.song = song;
+            self.title = None;
+            self.added_by = None;
             self.progress = None;
             self.revision += 1;
         }

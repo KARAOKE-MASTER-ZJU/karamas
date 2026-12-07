@@ -4,7 +4,7 @@ use reqwest::Client;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-type PlaylistSong = (Option<String>, String);
+pub(super) type PlaylistSong = (Option<String>, String);
 
 #[derive(Clone)]
 pub struct PlaylistManager {
@@ -12,9 +12,8 @@ pub struct PlaylistManager {
     pub(super) room_id: String,
     pub(super) client: Client,
     pub(super) hash: Arc<Mutex<Option<String>>>,
-    pub(super) song_playing: Arc<Mutex<Option<String>>>,
-    pub(super) song_title: Arc<Mutex<Option<String>>>,
-    pub(super) song_added_by: Arc<Mutex<Option<String>>>,
+    /// 房间歌单的当前歌曲；设备正在播放的歌记录在 progress_gate。
+    pub(super) room_song: Arc<Mutex<Option<PlaylistSong>>>,
     pub(super) queued_count: Arc<Mutex<usize>>,
     pub(super) sung_count: Arc<Mutex<usize>>,
     pub(super) sync_error: Arc<Mutex<Option<String>>>,
@@ -36,9 +35,7 @@ impl PlaylistManager {
             room_id,
             client,
             hash: Arc::new(Mutex::new(None)),
-            song_playing: Arc::new(Mutex::new(None)),
-            song_title: Arc::new(Mutex::new(None)),
-            song_added_by: Arc::new(Mutex::new(None)),
+            room_song: Arc::new(Mutex::new(None)),
             queued_count: Arc::new(Mutex::new(0)),
             sung_count: Arc::new(Mutex::new(0)),
             sync_error: Arc::new(Mutex::new(None)),
@@ -88,7 +85,7 @@ impl PlaylistManager {
 
         if !changed {
             trace!("播放列表未改变，跳过更新");
-            return Ok(self.progress_gate.lock().await.song());
+            return Ok(self.room_song.lock().await.clone());
         }
 
         // 获取新的 hash 值
@@ -133,21 +130,26 @@ impl PlaylistManager {
         let queued_count = resp_json["list"]["queued"].as_array().map_or(0, Vec::len);
         let sung_count = resp_json["list"]["sung"].as_array().map_or(0, Vec::len);
 
-        // Mask old renderer progress before publishing the new song/hash. All
-        // sync paths (including heartbeat) apply this same guard.
         let singing_id = resp_json["list"]["singing"]["id"]
             .as_str().map(str::to_owned);
+        let song = singing_url.map(|url| (singing_id, url));
         let mut gate = self.progress_gate.lock().await;
-        gate.update_song(singing_id, singing_url.clone());
-        // 更新状态
-        *self.song_playing.lock().await = singing_url.clone();
-        *self.song_title.lock().await = singing_title; // 更新标题
-        *self.song_added_by.lock().await = singing_added_by;
+        let mut room_song = self.room_song.lock().await;
+        if *room_song != song {
+            // 房间换歌时设备随之换歌。与发布新 hash 在同一把锁内屏蔽旧进度，
+            // 所有同步路径（包括心跳）都经过这里。
+            let (id, url) = song.clone().unzip();
+            gate.update_song(id.flatten(), url);
+        }
+        if gate.song() == song {
+            gate.set_details(singing_title, singing_added_by);
+        }
+        *room_song = song.clone();
         *self.hash.lock().await = Some(new_hash);
         *self.queued_count.lock().await = queued_count;
         *self.sung_count.lock().await = sung_count;
 
-        Ok(gate.song())
+        Ok(song)
     }
 
     /// 读取重试耗尽后的歌单错误；同步成功后清除。
@@ -155,24 +157,24 @@ impl PlaylistManager {
         self.sync_error.lock().await.clone()
     }
 
-    /// 读取最近同步的当前歌曲地址。
+    /// 读取设备当前歌曲的地址。
     pub async fn get_song_playing(&self) -> Option<String> {
-        self.song_playing.lock().await.clone()
+        self.progress_gate.lock().await.song().map(|(_, url)| url)
     }
 
-    /// 读取最近同步的当前歌曲 ID。
+    /// 读取设备当前歌曲的 ID。
     pub async fn get_song_id(&self) -> Option<String> {
         self.progress_gate.lock().await.song().and_then(|(id, _)| id)
     }
 
-    /// 读取最近同步的当前歌曲标题。
+    /// 读取设备当前歌曲的标题。
     pub async fn get_song_title(&self) -> Option<String> {
-        self.song_title.lock().await.clone()
+        self.progress_gate.lock().await.title()
     }
 
-    /// 读取最近同步的当前歌曲点歌人。
+    /// 读取设备当前歌曲的点歌人。
     pub async fn get_song_added_by(&self) -> Option<String> {
-        self.song_added_by.lock().await.clone()
+        self.progress_gate.lock().await.added_by()
     }
 
     /// 读取最近同步的待播歌曲数量。

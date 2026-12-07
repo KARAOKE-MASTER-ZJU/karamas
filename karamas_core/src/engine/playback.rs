@@ -68,7 +68,7 @@ pub(super) async fn sample_progress(ctx: &EngineContext) -> (i32, i32) {
     }
     let revision = gate.revision();
     let hash = ctx.playlist_manager.current_hash().await;
-    let playing = ctx.playlist_manager.get_song_playing().await;
+    let playing = gate.song().map(|(_, url)| url);
     let live = ctx.caster.is_live();
     let cached_total = match playing.as_ref() {
         Some(song) => *ctx.duration_cache.lock().await.get(song).unwrap_or(&0),
