@@ -3,6 +3,8 @@ use crate::cast::{PlaybackSnapshot, timeline::PlaybackTimeline};
 use tokio::time::{Duration, Instant};
 
 const OLD_PROGRESS_WINDOW: Duration = Duration::from_secs(3);
+/// 保护期内新媒体进度相对起播位置加已过时间的容差（秒）。
+const START_TOLERANCE_SECS: u64 = 2;
 const PAUSE_DETECTION_WINDOW: Duration = Duration::from_secs(3);
 
 /// DLNA 查询结果按播放版本校验，再交给共用计时器校正。
@@ -11,7 +13,8 @@ pub(super) struct DlnaPlayback {
     timeline: PlaybackTimeline,
     revision: u64,
     media_uri: Option<String>,
-    previous_position: Option<u32>,
+    /// 起播位置和时刻，用于识别保护期内属于新媒体的进度。
+    started: Option<(u32, Instant)>,
     protect_until: Option<Instant>,
     observed_position: Option<(u32, Instant)>,
 }
@@ -22,7 +25,7 @@ impl DlnaPlayback {
     }
 
     pub fn begin_song(&mut self) {
-        self.previous_position = self.snapshot().map(|state| state.progress.current_secs);
+        self.started = None;
         self.timeline = PlaybackTimeline::default();
         self.media_uri = None;
         self.protect_until = None;
@@ -31,13 +34,12 @@ impl DlnaPlayback {
     }
 
     pub fn start(&mut self, media_uri: String, position: u32) {
-        if let Some(state) = self.snapshot() {
-            self.previous_position = Some(state.progress.current_secs);
-        }
+        let now = Instant::now();
         self.media_uri = Some(media_uri);
         self.timeline.update(Some(position), Some(true));
         self.timeline.confirm_play(0);
-        self.protect_until = Some(Instant::now() + OLD_PROGRESS_WINDOW);
+        self.started = Some((position, now));
+        self.protect_until = Some(now + OLD_PROGRESS_WINDOW);
         self.observed_position = None;
         self.revision += 1;
     }
@@ -83,11 +85,17 @@ impl DlnaPlayback {
         }
         let current = position.current_secs;
         let total = position.total_secs;
+        // 部分设备换媒体后先上报新的 TrackURI，RelTime 和 TrackDuration 仍属于上一首，
+        // 保护期内只采用不超过起播位置加已过时间的进度。
         if let Some(deadline) = self.protect_until {
-            let rewound = current.is_some_and(|current| {
-                current == 0 || self.previous_position.is_some_and(|old| current < old)
+            let now = Instant::now();
+            let fresh = current.is_some_and(|current| {
+                self.started.is_some_and(|(position, since)| {
+                    let elapsed = now.duration_since(since).as_millis().div_ceil(1000) as u64;
+                    u64::from(current) <= u64::from(position) + elapsed + START_TOLERANCE_SECS
+                })
             });
-            if Instant::now() < deadline && !rewound {
+            if now < deadline && !fresh {
                 return false;
             }
             self.protect_until = None;
@@ -125,6 +133,36 @@ mod tests {
             current_secs: Some(current),
             total_secs: total,
         }
+    }
+
+    // 设备换媒体后先上报新 URI 和上一首的进度，不能当作新歌进度，否则会再次触发自动切歌。
+    #[tokio::test(start_paused = true)]
+    async fn stale_position_with_new_uri_is_ignored_after_switching() {
+        let uri = "https://cdn.example/b.mp4";
+        let mut playback = DlnaPlayback::default();
+        playback.start("https://cdn.example/a.mp4".into(), 0);
+        let revision = playback.query_revision().unwrap();
+        tokio::time::advance(OLD_PROGRESS_WINDOW).await;
+        playback.report(revision, &position(255, 256));
+        playback.freeze();
+
+        playback.begin_song();
+        playback.start(uri.into(), 0);
+        let revision = playback.query_revision().unwrap();
+        tokio::time::advance(Duration::from_millis(750)).await;
+        let stale = PositionInfo {
+            track_uri: Some(uri.into()),
+            current_secs: Some(108),
+            total_secs: 256,
+        };
+        playback.report(revision, &stale);
+        assert!(playback.snapshot().unwrap().progress.current_secs <= 1);
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        playback.report(revision, &position(0, 282));
+        let state = playback.snapshot().unwrap();
+        assert_eq!(state.progress.current_secs, 0);
+        assert_eq!(state.progress.total_secs, 282);
     }
 
     #[tokio::test(start_paused = true)]
