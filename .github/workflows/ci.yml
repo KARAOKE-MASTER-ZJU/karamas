@@ -88,9 +88,9 @@ jobs:
         with:
           workspaces: ". -> target"
 
-      - name: 检查应用层 Rust 格式
+      - name: 检查 Rust 格式
         if: runner.os == 'Linux'
-        run: cargo fmt -p karamas --check
+        run: cargo fmt --check
 
       - name: 检查 Rust 工作区
         run: cargo check --workspace --locked
