@@ -66,6 +66,11 @@ tonic = { version = "0.14.6", default-features = false, features = ["channel", "
 tonic-prost = "0.14.6"
 tokio-stream = "0.1.19"
 uuid = { version = "1.29.0", features = ["v4"] }
+hyper = { version = "1.13.1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["client-legacy", "http1", "tokio"] }
+http-body-util = "0.1.5"
+tower-service = "0.3.3"
+http = "1.6.0"
 
 [target.'cfg(any(target_os = "android", all(target_os = "windows", any(target_arch = "x86", target_arch = "aarch64"))))'.dependencies]
 # rquickjs 0.9 未提供 Android、Windows x86 和 ARM64 的绑定，按目标平台生成。

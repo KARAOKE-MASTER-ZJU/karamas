@@ -471,7 +471,7 @@ impl DlnaController {
             )
         );
 
-        let response = timeout_soap(rendering_control.action(&base_url, action, &args_str)).await?;
+        let response = timeout_soap(rendering_control.action_with_connector(&base_url, action, &args_str, crate::lan::LanConnector)).await?;
         log::debug!("SetVolume响应: {:?}", response);
 
         Ok(())
@@ -514,7 +514,7 @@ impl DlnaController {
             )
         );
 
-        let response = timeout_soap(rendering_control.action(&base_url, action, args_str)).await?;
+        let response = timeout_soap(rendering_control.action_with_connector(&base_url, action, args_str, crate::lan::LanConnector)).await?;
 
         Ok(response
             .get("CurrentVolume")

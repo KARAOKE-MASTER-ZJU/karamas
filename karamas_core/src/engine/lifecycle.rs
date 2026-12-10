@@ -98,7 +98,7 @@ pub async fn connect_dlna_device(
 
     let controller = DlnaController::new();
     let uri = loc_str.parse()?;
-    let device_obj = rupnp::Device::from_url(uri).await?;
+    let device_obj = crate::lan::device_from_url(uri).await?;
 
     let device = DlnaDevice {
         friendly_name: device_obj.friendly_name().to_string(),

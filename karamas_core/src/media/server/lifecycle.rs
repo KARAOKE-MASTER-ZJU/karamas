@@ -3,7 +3,7 @@ use crate::{error::CoreError, media::session};
 use actix_web::{App, HttpServer, web};
 use log::{info, warn};
 use std::{
-    net::Ipv4Addr,
+    net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener},
     sync::{Arc, RwLock},
 };
 use tokio::sync::{Mutex, Notify};
@@ -115,6 +115,24 @@ fn start_with_binding(
     Ok(state)
 }
 
+/// 创建监听 socket；向局域网设备提供代理时先绑定到设备所在局域网，
+/// 避免 Android 进程绑定移动数据后把入站连接回包路由到移动网络。
+fn bind_listener(addr: SocketAddrV4, lan_target: Option<IpAddr>) -> std::io::Result<TcpListener> {
+    let socket = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::STREAM,
+        Some(socket2::Protocol::TCP),
+    )?;
+    #[cfg(not(windows))]
+    socket.set_reuse_address(true)?;
+    if let Some(target) = lan_target {
+        crate::lan::bind_socket(socket2::SockRef::from(&socket), target);
+    }
+    socket.bind(&addr.into())?;
+    socket.listen(128)?;
+    Ok(socket.into())
+}
+
 fn spawn_with_binding(
     target_device_ip: Option<&str>,
     handle: tokio::runtime::Handle,
@@ -127,14 +145,16 @@ fn spawn_with_binding(
         duration_cache: cache.clone(),
         media_sessions: Arc::new(session::MediaSessions::default()),
     });
-    // 优先使用已验证的 8080，被占用时回退到内核分配
-    let (listener, port) = match std::net::TcpListener::bind(if diagnostic {
-        "0.0.0.0:0"
+    let lan_target = target_device_ip.map(|_| proxy_device_ip);
+    let primary_addr = if diagnostic {
+        SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)
     } else if target_device_ip.is_some() {
-        "0.0.0.0:8080"
+        SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 8080)
     } else {
-        "127.0.0.1:0"
-    }) {
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)
+    };
+    // 优先使用已验证的 8080，被占用时回退到内核分配
+    let (listener, port) = match bind_listener(primary_addr, lan_target) {
         Ok(l) => {
             info!("媒体服务器监听地址: {}", l.local_addr()?);
             let port = l.local_addr()?.port();
@@ -143,7 +163,7 @@ fn spawn_with_binding(
         Err(error) if target_device_ip.is_none() => return Err(error.into()),
         Err(_) => {
             warn!("端口 8080 被占用（可能被 Kodi WebUI 等服务使用），由内核分配可用端口");
-            let l = std::net::TcpListener::bind("0.0.0.0:0")?;
+            let l = bind_listener(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0), lan_target)?;
             let p = l.local_addr()?.port();
             warn!("媒体服务器改用端口 {}", p);
             (l, p)

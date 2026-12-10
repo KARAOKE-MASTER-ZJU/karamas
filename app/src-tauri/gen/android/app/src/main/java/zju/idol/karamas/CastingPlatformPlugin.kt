@@ -10,6 +10,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ResultReceiver
+import android.os.SystemClock
+import android.webkit.WebView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import app.tauri.PermissionState
@@ -24,10 +26,16 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import app.tauri.plugin.PluginManager
 import org.json.JSONObject
+import kotlin.concurrent.thread
 
 @InvokeArg
 class StartCastingArgs {
     var roomId: String = ""
+}
+
+@InvokeArg
+class CellularInternetArgs {
+    var enabled: Boolean = false
 }
 
 @TauriPlugin(
@@ -38,6 +46,7 @@ class StartCastingArgs {
 )
 class CastingPlatformPlugin(private val activity: Activity) : Plugin(activity) {
     private val updater = AppUpdater(activity)
+    private val routing = NetworkRouting.get(activity)
     private val playback: PlaybackPresentation
         get() = (PluginManager.activity as MainActivity).playbackPresentation
 
@@ -67,6 +76,32 @@ class CastingPlatformPlugin(private val activity: Activity) : Plugin(activity) {
     private fun playbackCommand(invoke: Invoke, action: (PlaybackOutputArgs) -> Unit) {
         try { action(invoke.parseArgs(PlaybackOutputArgs::class.java)) }
         catch (error: Exception) { invoke.reject(error.message ?: "播放窗口操作失败。", "ANDROID_PRESENTATION") }
+    }
+
+    override fun load(webView: WebView) {
+        routing.start(this)
+    }
+
+    @Command
+    fun cellularInternet(invoke: Invoke) = invoke.resolve(cellularState())
+
+    @Command
+    fun setCellularInternet(invoke: Invoke) {
+        val enabled = invoke.parseArgs(CellularInternetArgs::class.java).enabled
+        routing.setCellularInternet(enabled)
+        // 移动数据通常一两秒内接通，等它接通后再返回，界面据此提示。
+        thread(name = "CellularInternet") {
+            val deadline = SystemClock.elapsedRealtime() + CELLULAR_WAIT_MS
+            while (enabled && !routing.state().active && SystemClock.elapsedRealtime() < deadline) {
+                Thread.sleep(200)
+            }
+            invoke.resolve(cellularState())
+        }
+    }
+
+    private fun cellularState(): JSObject {
+        val state = routing.state()
+        return JSObject().put("enabled", state.enabled).put("active", state.active)
     }
 
     @Command
@@ -243,6 +278,7 @@ class CastingPlatformPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Synchronized
     override fun onDestroy(activity: AppCompatActivity) {
+        routing.stop(this)
         ssdpMulticastLock?.let { lock ->
             while (lock.isHeld) lock.release()
         }
@@ -253,5 +289,9 @@ class CastingPlatformPlugin(private val activity: Activity) : Plugin(activity) {
         requests.forEach {
             it.reject("页面已关闭，操作已取消，请重试。", "ANDROID_CANCELLED")
         }
+    }
+
+    private companion object {
+        const val CELLULAR_WAIT_MS = 8_000L
     }
 }

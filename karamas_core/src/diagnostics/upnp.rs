@@ -1,5 +1,5 @@
 //! 解析设备及服务描述，发送 SOAP 动作并记录返回字段。
-use super::http::{TestResponse, client, exchange, http_url};
+use super::http::{Exchange, TestResponse, exchange, http_url};
 use crate::CoreError;
 use roxmltree::{Document, Node};
 use serde::Serialize;
@@ -124,7 +124,7 @@ fn parse_device(response: &mut TestResponse) -> Result<Vec<Service>, CoreError> 
 
 pub async fn device_info(location: &str) -> Result<DeviceInfo, CoreError> {
     let url = http_url(location)?;
-    let mut response = exchange(client(true).get(url), location, String::new(), true).await;
+    let mut response = exchange(Exchange::get(url, true, location, true)).await;
     let services = match parse_device(&mut response) {
         Ok(services) => services,
         Err(error) => {
@@ -208,13 +208,7 @@ fn parse_service(raw: &str) -> Result<(Vec<Action>, Vec<StateVariable>), CoreErr
 pub async fn service_info(location: &str, service_id: &str) -> Result<ServiceInfo, CoreError> {
     let service = service(location, service_id).await?;
     let url = http_url(&service.scpd_url)?;
-    let mut response = exchange(
-        client(true).get(url),
-        &service.scpd_url,
-        String::new(),
-        true,
-    )
-    .await;
+    let mut response = exchange(Exchange::get(url, true, &service.scpd_url, true)).await;
     let (actions, state_variables) = match parse_service(&response.raw) {
         Ok(info) => info,
         Err(error) => {
@@ -243,15 +237,22 @@ pub(super) async fn soap(
         r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:{action} xmlns:u="{}">{args}</u:{action}></s:Body></s:Envelope>"#,
         xml_escape(&service.service_type)
     );
-    let request = client(true)
-        .post(url)
-        .header("Content-Type", "text/xml; charset=utf-8")
-        .header(
-            "SOAPAction",
-            format!("\"{}#{action}\"", service.service_type),
-        )
-        .body(payload.clone());
-    let mut response = exchange(request, &service.control_url, payload, true).await;
+    let mut response = exchange(Exchange {
+        method: http::Method::POST,
+        url,
+        headers: vec![
+            ("content-type", "text/xml; charset=utf-8".to_owned()),
+            (
+                "soapaction",
+                format!("\"{}#{action}\"", service.service_type),
+            ),
+        ],
+        body: payload,
+        lan: true,
+        label: &service.control_url,
+        time_body: true,
+    })
+    .await;
     let parsed = (|| -> Result<BTreeMap<String, String>, CoreError> {
         let document = Document::parse(&response.raw)?;
         let body = document

@@ -38,7 +38,7 @@ fn resolve_discovery_locations(
             log::info!(target: "DLNA_DISCOVERY", "获取发现的设备描述：地址={}", endpoint);
             let result = async {
                 let uri = location.parse::<Uri>()?;
-                timeout(DEVICE_DISCOVERY_TIMEOUT, Device::from_url(uri)).await
+                timeout(DEVICE_DISCOVERY_TIMEOUT, crate::lan::device_from_url(uri)).await
                     .map_err(|_| rupnp::Error::ParseError("获取设备描述超时"))?
             }.await;
             match &result {
@@ -137,7 +137,7 @@ impl DlnaController {
         let tasks = urls.iter().map(|url| {
             let uri = Uri::from_static(url);
             async move {
-                match timeout(DEVICE_DISCOVERY_TIMEOUT, Device::from_url(uri)).await {
+                match timeout(DEVICE_DISCOVERY_TIMEOUT, crate::lan::device_from_url(uri)).await {
                     Ok(Ok(device)) => Some(device), // 成功获取
                     Ok(Err(e)) => {
                         log::error!("解析 URL 失败 [{}]: {}", url, e);
@@ -181,7 +181,7 @@ impl DlnaController {
                 rupnp::Error::ParseError("无法解析设备XML URL")
             })?;
 
-        let device = match timeout(DEVICE_DISCOVERY_TIMEOUT, Device::from_url(uri)).await {
+        let device = match timeout(DEVICE_DISCOVERY_TIMEOUT, crate::lan::device_from_url(uri)).await {
             Ok(Ok(device)) => device,
             Ok(Err(error)) => {
                 log::error!(target: "DLNA_DISCOVERY", "手动连接失败：步骤=获取/解析设备描述，描述地址={}，耗时={}ms，错误={}", endpoint, started.elapsed().as_millis(), error);

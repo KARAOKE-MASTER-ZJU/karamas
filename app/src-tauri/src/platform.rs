@@ -7,12 +7,52 @@ pub mod share;
 #[cfg(target_os = "android")]
 pub(crate) mod android;
 #[cfg(target_os = "android")]
+mod android_network;
+#[cfg(target_os = "android")]
 mod android_tls;
 
 #[cfg(target_os = "android")]
 pub use android::{android_update_version, install_android_update};
 #[cfg(target_os = "android")]
 pub use android::{ensure_network_access, init, start_casting_service, stop_casting_service};
+
+/// Android 双网分流状态。`active` 表示移动数据已接通并承载联网请求。
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellularInternet {
+    pub enabled: bool,
+    pub active: bool,
+}
+
+/// 只有 Android 支持，其他平台返回 `None`。
+#[tauri::command]
+pub async fn get_cellular_internet<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> CommandResult<Option<CellularInternet>> {
+    #[cfg(target_os = "android")]
+    return android::cellular_internet(&app).await.map(Some);
+    #[cfg(not(target_os = "android"))]
+    let _ = app;
+    #[cfg(not(target_os = "android"))]
+    Ok(None)
+}
+
+/// 开启时等待移动数据接通，超时后返回未接通的状态。
+#[tauri::command]
+pub async fn set_cellular_internet<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    enabled: bool,
+) -> CommandResult<CellularInternet> {
+    #[cfg(target_os = "android")]
+    return android::set_cellular_internet(&app, enabled).await;
+    #[cfg(not(target_os = "android"))]
+    let _ = (app, enabled);
+    #[cfg(not(target_os = "android"))]
+    Err(crate::error::CommandError::new(
+        "UNSUPPORTED",
+        "只有 Android 支持双网分流。",
+    ))
+}
 
 /// Android 返回桌面时保留 Activity 和正在投屏的会话。
 #[tauri::command]

@@ -54,6 +54,7 @@ async fn create_probe_socket(local_ip: Ipv4Addr) -> std::io::Result<UdpSocket> {
     let socket = UdpSocket::bind((local_ip, 0)).await?;
     // 绑定源地址之外，还需明确指定组播出口，避免组播沿默认路由发出。
     SockRef::from(&socket).set_multicast_if_v4(&local_ip)?;
+    crate::lan::bind_socket(SockRef::from(&socket), IpAddr::V4(local_ip));
     socket.set_multicast_ttl_v4(2)?;
     Ok(socket)
 }

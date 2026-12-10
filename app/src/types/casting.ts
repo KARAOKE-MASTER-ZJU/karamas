@@ -20,6 +20,11 @@ export type CastDevice =
   | (DlnaDevice & { kind: "dlna" })
   | (BilibiliDevice & { kind: "bilibili" })
   | { kind: "local"; name: string };
+// Android 双网分流状态；active 表示移动数据已接通。
+export interface CellularInternet {
+  enabled: boolean;
+  active: boolean;
+}
 export type MediaFormat = "mp4" | "dash" | "hls";
 export interface PlaybackQuality {
   qn: number;

@@ -1,0 +1,47 @@
+use jni::EnvUnowned;
+use jni::errors::ThrowRuntimeExAndDefault;
+use jni::jni_mangle;
+use jni::objects::{JObject, JString};
+use serde::Deserialize;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// 上次记录的联网线路：0 未记录，1 系统默认网络，2 移动数据。
+static INTERNET: AtomicU8 = AtomicU8::new(0);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NetworkState {
+    cellular_internet: bool,
+    lan_networks: Vec<karamas_core::LanNetwork>,
+}
+
+/// `NetworkRouting.kt` 在网络变化时报告联网线路和可用的局域网。
+#[jni_mangle("zju.idol.karamas.NetworkRouting")]
+pub fn update_networks<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _routing: JObject<'caller>,
+    state: JString<'caller>,
+) {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<()> {
+            let state = state.try_to_string(env)?;
+            match serde_json::from_str::<NetworkState>(&state) {
+                Ok(state) => {
+                    let internet = if state.cellular_internet { 2 } else { 1 };
+                    if INTERNET.swap(internet, Ordering::Relaxed) != internet {
+                        log::info!(
+                            target: "ANDROID_NETWORK",
+                            "联网请求走{}",
+                            if state.cellular_internet { "移动数据" } else { "系统默认网络" }
+                        );
+                    }
+                    karamas_core::set_lan_networks(&state.lan_networks);
+                }
+                Err(error) => {
+                    log::warn!(target: "ANDROID_NETWORK", "无法解析网络状态：{error}，内容={state}")
+                }
+            }
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>();
+}

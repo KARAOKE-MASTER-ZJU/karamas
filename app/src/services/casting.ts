@@ -12,6 +12,7 @@ import type {
 import type {
   BilibiliDevice,
   BilibiliSession,
+  CellularInternet,
   DlnaDevice,
   LogSnapshot,
   PlaybackState,
@@ -85,6 +86,10 @@ export const castingApi = {
     call<void>("set_dlna_hls_direct", { enabled }),
   setProxyDeviceOnly: (enabled: boolean) =>
     call<void>("set_proxy_device_only", { enabled }),
+  cellularInternet: () =>
+    call<CellularInternet | null>("get_cellular_internet"),
+  setCellularInternet: (enabled: boolean) =>
+    call<CellularInternet>("set_cellular_internet", { enabled }),
   setLogLevel: (level: LogLevel) => call<void>("set_log_level", { level }),
   writeLog: (message: string, level: LogLevel) =>
     call<void>("write_log", { message, level }),

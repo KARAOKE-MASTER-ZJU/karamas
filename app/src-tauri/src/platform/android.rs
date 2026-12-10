@@ -142,6 +142,32 @@ pub async fn ensure_network_access<R: tauri::Runtime>(
     Ok(())
 }
 
+pub async fn cellular_internet<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> CommandResult<super::CellularInternet> {
+    app.state::<AndroidPlatform<R>>()
+        .handle
+        .run_mobile_plugin_async("cellularInternet", ())
+        .await
+        .map_err(|error| CommandError::new("ANDROID_NETWORK", error.to_string()))
+}
+
+#[derive(Serialize)]
+struct CellularInternetArgs {
+    enabled: bool,
+}
+
+pub async fn set_cellular_internet<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    enabled: bool,
+) -> CommandResult<super::CellularInternet> {
+    app.state::<AndroidPlatform<R>>()
+        .handle
+        .run_mobile_plugin_async("setCellularInternet", CellularInternetArgs { enabled })
+        .await
+        .map_err(|error| CommandError::new("ANDROID_NETWORK", error.to_string()))
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StartServiceArgs<'a> {

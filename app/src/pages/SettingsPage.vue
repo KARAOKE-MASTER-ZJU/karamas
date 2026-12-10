@@ -13,6 +13,7 @@ import { onMounted, ref } from "vue";
 import SettingSwitch from "@/components/base/SettingSwitch.vue";
 import DeviceNameDialog from "@/components/DeviceNameDialog.vue";
 import type { LogLevel, Theme } from "@/types";
+import type { CellularInternet } from "@/types/casting";
 import { useLogsStore } from "@/stores/logs";
 import { logLevelLabels } from "@/utils/logs";
 import { useUpdaterStore } from "@/stores/updater";
@@ -25,6 +26,9 @@ const logs = useLogsStore();
 const changingLogLevel = ref(false);
 const showDeviceName = ref(false);
 const defaultDeviceName = ref("");
+// 只在 Android 上有值
+const cellularInternet = ref<CellularInternet | null>(null);
+const changingCellularInternet = ref(false);
 const { preferences } = storeToRefs(store);
 const { notify } = useOperationNotice();
 const themes: { value: Theme; label: string }[] = [
@@ -69,11 +73,32 @@ async function updateDlnaHlsDirect() {
     notify(`设置 HLS 播放失败：${errorMessage(error)}`, "error");
   }
 }
+async function updateCellularInternet() {
+  if (!cellularInternet.value || changingCellularInternet.value) return;
+  const enabled = !cellularInternet.value.enabled;
+  changingCellularInternet.value = true;
+  try {
+    cellularInternet.value = await castingApi.setCellularInternet(enabled);
+    if (enabled && !cellularInternet.value.active)
+      notify("移动数据未接通，当前仍使用 WLAN。", "warning");
+  } catch (error) {
+    notify(`设置双网分流失败：${errorMessage(error)}`, "error");
+  } finally {
+    changingCellularInternet.value = false;
+  }
+}
 onMounted(async () => {
   try {
     defaultDeviceName.value = await castingApi.defaultDeviceName();
   } catch {
     defaultDeviceName.value = "";
+  }
+});
+onMounted(async () => {
+  try {
+    cellularInternet.value = await castingApi.cellularInternet();
+  } catch {
+    cellularInternet.value = null;
   }
 });
 async function updateRemoteControl(enabled: boolean) {
@@ -181,6 +206,15 @@ async function logout() {
         :checked="casting.dlnaProxyEnabled"
         :busy="casting.changingDlnaProxy"
         @change="updateDlnaProxy"
+      />
+      <SettingSwitch
+        v-if="cellularInternet"
+        label="双网分流"
+        description="联网请求使用移动数据，投屏通信使用 WLAN。"
+        :checked="cellularInternet.enabled"
+        :busy="changingCellularInternet"
+        :disabled="changingCellularInternet"
+        @change="updateCellularInternet"
       />
       <SettingSwitch
         label="HLS 播放（实验性）"

@@ -1,27 +1,14 @@
 //! SOAP 请求、响应解析、连接复用和 AVTransport 端点兼容回退。
-use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
+use crate::lan::{self, LanConnector};
+use bytes::Bytes;
+use http::header::{ACCEPT, CONTENT_TYPE, HeaderValue};
+use http_body_util::Full;
 use rupnp::http::Uri;
-use std::{collections::HashMap, future::Future, sync::OnceLock, time::Duration};
-use tokio::time::timeout;
+use std::{collections::HashMap, future::Future, time::Duration};
+use tokio::time::{Instant, timeout};
 
 /// 兼容模式的单次 SOAP 请求超时。
 const SOAP_TIMEOUT_COMPAT: Duration = Duration::from_millis(1500);
-
-/// 全局复用的 SOAP HTTP 客户端：连接池复用 + 统一超时。
-/// 修复前：每次 action 都新建 reqwest Client（新 TCP 连接），配合 1s 一次的
-/// GetPositionInfo 轮询，等于每秒向设备开一条新连接，长时间运行会打崩设备
-/// 的 UPnP 服务（导致其停止响应）。
-fn soap_client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .no_proxy()
-            .timeout(crate::config::SOAP_TIMEOUT)
-            .pool_idle_timeout(Duration::from_secs(30))
-            .build()
-            .expect("创建 SOAP HTTP 客户端失败")
-    })
-}
 
 /// 给 rupnp action future 加超时。设备不响应时返回超时错误，而不是永久等待。
 pub(super) async fn timeout_soap<T>(
@@ -104,7 +91,7 @@ fn parse_soap_response_fields(
         .collect())
 }
 
-fn soap_http_failure(status: reqwest::StatusCode, text: &str) -> String {
+fn soap_http_failure(status: http::StatusCode, text: &str) -> String {
     let mut summary = format!("HTTP={}", status.as_u16());
     if let Ok(document) = roxmltree::Document::parse(text) {
         if let Some(fault) = document
@@ -164,27 +151,26 @@ async fn send_soap_shared(
         soap_action_header
     );
 
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        "SOAPAction",
-        HeaderValue::from_str(&soap_action_header)
-            .map_err(|_| rupnp::Error::ParseError("SOAPAction header非法"))?,
-    );
-    headers.insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("text/xml; charset=\"utf-8\""),
-    );
+    let uri: Uri = final_url
+        .parse()
+        .map_err(|error| soap_request_failure(action, final_url, "解析端点", format!("{error}")))?;
+    let soap_action = HeaderValue::from_str(&soap_action_header)
+        .map_err(|_| rupnp::Error::ParseError("SOAPAction header非法"))?;
+    let body = Bytes::from(body);
 
     let send = || async {
-        soap_client()
-            .post(final_url)
-            .timeout(timeout)
-            .headers(headers.clone())
-            .body(body.clone())
-            .send()
+        let request = http::Request::post(uri.clone())
+            .header(ACCEPT, "*/*")
+            .header("SOAPAction", soap_action.clone())
+            .header(CONTENT_TYPE, "text/xml; charset=\"utf-8\"")
+            .body(Full::new(body.clone()))
+            .expect("请求的地址和请求头已校验");
+        let deadline = Instant::now() + timeout;
+        lan::http::send(request, deadline)
             .await
+            .map(|response| (response, deadline))
     };
-    let resp = if retry_timeout {
+    let (resp, deadline) = if retry_timeout {
         let context = format!("[DLNA] 发送 {}：端点={}", action, final_url);
         crate::cast::request::retry_cast_request(&context, send).await
     } else {
@@ -199,14 +185,17 @@ async fn send_soap_shared(
         soap_request_failure(action, final_url, "发送SOAP请求", detail)
     })?;
     let status = resp.status();
-    let text = resp.text().await.map_err(|error| {
-        soap_request_failure(
-            action,
-            final_url,
-            "读取SOAP响应",
-            format!("HTTP={}，错误={}", status.as_u16(), error),
-        )
-    })?;
+    let text = lan::http::body(resp, deadline)
+        .await
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .map_err(|error| {
+            soap_request_failure(
+                action,
+                final_url,
+                "读取SOAP响应",
+                format!("HTTP={}，错误={}", status.as_u16(), error),
+            )
+        })?;
 
     if status.as_u16() == 200 {
         let fields = parse_soap_response_fields(&text, action).map_err(|error| {
@@ -303,7 +292,9 @@ pub(super) async fn avtransport_action_compat(
     }
 
     // 2) 兜底：rupnp 原生 action（每次新建连接，仅用于 Debug 解析失败/路径不匹配的设备）
-    match timeout_soap(service.action(base_url, action, args_xml)).await {
+    match timeout_soap(service.action_with_connector(base_url, action, args_xml, LanConnector))
+        .await
+    {
         Ok(response) => {
             log::trace!("UPnP Action (native) succeeded");
             log::trace!("UPnP Action (native) response: {:?}", response);
