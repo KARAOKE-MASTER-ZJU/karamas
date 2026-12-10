@@ -1,5 +1,18 @@
 use reqwest::ClientBuilder;
+use std::sync::LazyLock;
 use url::{Host, Url};
+
+/// 发往点歌台的请求使用的 User-Agent，例如 `karamas/0.8.0 (android)`。
+pub fn user_agent() -> &'static str {
+    static USER_AGENT: LazyLock<String> = LazyLock::new(|| {
+        format!(
+            "karamas/{} ({})",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS
+        )
+    });
+    &USER_AGENT
+}
 
 /// 点歌台回环地址直连，其他地址保留客户端原有的代理配置。
 pub fn bypass_loopback_proxy(builder: ClientBuilder, server_url: &str) -> ClientBuilder {

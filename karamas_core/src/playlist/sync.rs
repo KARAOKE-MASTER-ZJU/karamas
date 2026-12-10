@@ -6,7 +6,14 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::{env, future::Future, pin::Pin, time::Duration};
 use tokio::sync::{mpsc, watch};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{
+        Message,
+        client::IntoClientRequest,
+        http::header::{HeaderValue, USER_AGENT},
+    },
+};
 use url::Url;
 
 const PLAYLIST_RETRIES: usize = 3;
@@ -198,7 +205,17 @@ impl PlaylistManager {
 
                 info!("WebSocket Connecting: {}", ws_url);
 
-                let (ws_stream, _) = match connect_async(ws_url).await {
+                let connected = match ws_url.as_str().into_client_request() {
+                    Ok(mut request) => {
+                        request.headers_mut().insert(
+                            USER_AGENT,
+                            HeaderValue::from_static(super::user_agent()),
+                        );
+                        connect_async(request).await
+                    }
+                    Err(error) => Err(error),
+                };
+                let (ws_stream, _) = match connected {
                     Ok(val) => val,
                     Err(e) => {
                         error!("连接 WebSocket 失败: {}", e);

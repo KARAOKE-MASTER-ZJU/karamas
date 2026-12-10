@@ -79,6 +79,7 @@ impl PlaylistManager {
     pub fn new(url: &str, room_id: String) -> Self {
         // 在初始化时构建一次 Client
         let client = super::bypass_loopback_proxy(Client::builder(), url)
+            .user_agent(super::user_agent())
             .tls_backend_rustls()
             .timeout(crate::config::API_TIMEOUT)
             .build()

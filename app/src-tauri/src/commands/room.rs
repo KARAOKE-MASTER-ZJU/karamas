@@ -43,6 +43,7 @@ pub async fn enter_room<R: tauri::Runtime>(
     url.query_pairs_mut().append_pair("roomId", room_id.trim());
     let client =
         karamas_core::playlist::bypass_loopback_proxy(reqwest::Client::builder(), url.as_str())
+            .user_agent(karamas_core::playlist::user_agent())
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(10))
             .build()
