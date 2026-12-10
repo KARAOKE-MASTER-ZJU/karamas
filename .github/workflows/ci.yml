@@ -83,10 +83,12 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           components: rustfmt
 
+      # 缓存按分支隔离，只有 main 上存的缓存能被之后的运行读到。
       - name: 恢复 Rust 缓存
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: 检查 Rust 格式
         if: runner.os == 'Linux'
@@ -143,6 +145,7 @@ jobs:
         with:
           workspaces: ". -> target"
           key: android-aarch64-${{ env.NDK_VERSION }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: 检查 Android 目标的 Rust 工作区
         run: |

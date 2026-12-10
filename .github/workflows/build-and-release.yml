@@ -27,6 +27,9 @@ env:
   RUST_VERSION: "1.98.1"
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
+# 不缓存 Rust 编译产物：缓存按 tag 隔离，下一个版本读不到，
+# 存下的几 GB 只会把 main 上 CI 的缓存挤出 10 GB 的仓库上限。
+
 jobs:
   test:
     name: Rust 单元测试（${{ matrix.os }}）
@@ -65,12 +68,6 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_VERSION }}
-
-      - name: 恢复 Rust 缓存
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ". -> target"
-          key: release-tests
 
       - name: 运行 Rust 单元测试
         run: cargo test --workspace --lib --locked
@@ -165,12 +162,6 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
           targets: ${{ matrix.target }}
-
-      - name: 恢复 Rust 缓存
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ". -> target"
-          key: release-${{ matrix.target }}
 
       - name: 校验发布版本
         id: version
@@ -354,12 +345,6 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
           targets: ${{ matrix.rust-target }}
-
-      - name: 恢复 Rust 缓存
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ". -> target"
-          key: release-${{ matrix.rust-target }}-${{ env.NDK_VERSION }}
 
       - name: 校验发布版本
         id: version
