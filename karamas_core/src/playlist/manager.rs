@@ -205,7 +205,11 @@ impl PlaylistManager {
 
     /// 读取设备当前歌曲的 ID。
     pub async fn get_song_id(&self) -> Option<String> {
-        self.progress_gate.lock().await.song().and_then(|(id, _)| id)
+        self.progress_gate
+            .lock()
+            .await
+            .song()
+            .and_then(|(id, _)| id)
     }
 
     /// 读取设备当前歌曲的标题。

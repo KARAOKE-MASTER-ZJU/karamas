@@ -152,7 +152,10 @@ pub(super) async fn sample_progress(ctx: &Arc<EngineContext>) -> (i32, i32) {
             // 已知下一首：用记下它时的 hash 请求，房间切上的就是这首；
             // 设备不等房间确认，先换到这首起播。
             Some((next, next_hash)) => {
-                *manager.switch_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                *manager
+                    .switch_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) =
                     crate::playlist::auto_next::SwitchState::Requesting { renext: true };
                 gate.auto_next.start_switch(
                     manager.switch_request(true, &next_hash),
@@ -175,9 +178,12 @@ pub(super) async fn sample_progress(ctx: &Arc<EngineContext>) -> (i32, i32) {
 /// 1 = confirmed, 0 = no current song, -1 = failed/timed out/superseded, -2 = busy.
 pub async fn recast_current_song(ctx: &EngineContext) -> i32 {
     let result = recast_with_caster(
-        &*ctx.caster, &ctx.playlist_manager.progress_gate,
-        &ctx.duration_cache, &ctx.playback_lock,
-    ).await;
+        &*ctx.caster,
+        &ctx.playlist_manager.progress_gate,
+        &ctx.duration_cache,
+        &ctx.playback_lock,
+    )
+    .await;
     if result == 1 {
         ctx.is_playing.store(true, Ordering::SeqCst);
     }
@@ -190,14 +196,20 @@ async fn recast_with_caster(
     cache: &Mutex<std::collections::HashMap<String, u32>>,
     playback_lock: &Mutex<()>,
 ) -> i32 {
-    let Ok(_playback) = playback_lock.try_lock() else { return -2 };
-    let Some((song, token)) = gate.lock().await.begin_recast() else { return 0 };
+    let Ok(_playback) = playback_lock.try_lock() else {
+        return -2;
+    };
+    let Some((song, token)) = gate.lock().await.begin_recast() else {
+        return 0;
+    };
     // YouTube extraction (30s) and indexed DASH preparation (60s) precede
     // the device commands. Allow that shared cold-start path to finish.
     match tokio::time::timeout(Duration::from_secs(120), async {
         prepare_duration(&song, cache).await;
         play_and_confirm(caster, &song, token, gate).await
-    }).await {
+    })
+    .await
+    {
         Ok(true) => 1,
         Ok(false) => -1,
         Err(_) => {
@@ -207,7 +219,10 @@ async fn recast_with_caster(
     }
 }
 
-pub(super) async fn prepare_duration(song: &str, cache: &Mutex<std::collections::HashMap<String, u32>>) {
+pub(super) async fn prepare_duration(
+    song: &str,
+    cache: &Mutex<std::collections::HashMap<String, u32>>,
+) {
     if let Some((bvid, page)) = extract_bvid(song) {
         if let Ok((_, duration)) = crate::sources::bilibili::get_page_info(&bvid, page).await {
             if duration > 0 {
@@ -224,13 +239,15 @@ pub(super) async fn play_and_confirm(
     token: u64,
     gate: &Mutex<progress_gate::ProgressGate>,
 ) -> bool {
-    if gate.lock().await.revision() != token { return false; }
+    if gate.lock().await.revision() != token {
+        return false;
+    }
     match caster.play_song(&cast::SongRef(song.to_owned())).await {
-        Ok(()) => {
-            gate.lock().await.play_succeeded(
-                token, caster.capabilities().hardware_progress, std::time::Instant::now(),
-            )
-        }
+        Ok(()) => gate.lock().await.play_succeeded(
+            token,
+            caster.capabilities().hardware_progress,
+            std::time::Instant::now(),
+        ),
         Err(error) => {
             if caster.kind() == cast::CasterKind::Local {
                 gate.lock().await.play_failed(token);
@@ -241,10 +258,10 @@ pub(super) async fn play_and_confirm(
     }
 }
 
-fn extract_bvid(video_url: &str) -> Option<(String,u32)> {
+fn extract_bvid(video_url: &str) -> Option<(String, u32)> {
     if let Some((bv, page)) = video_url.split_once("-page") {
         if bv.starts_with("BV") {
-            return Some((bv.to_string(),page.parse::<u32>().unwrap_or_default()));
+            return Some((bv.to_string(), page.parse::<u32>().unwrap_or_default()));
         }
     }
     None

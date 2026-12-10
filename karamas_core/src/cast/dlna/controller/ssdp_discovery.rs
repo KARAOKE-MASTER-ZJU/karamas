@@ -85,11 +85,15 @@ fn parse_reply(bytes: &[u8]) -> Result<Reply<'_>, &'static str> {
     }
     let (mut location, mut st, mut usn) = (None, "<未提供>", "<未提供>");
     for line in lines {
-        if line.trim().is_empty() { break; }
+        if line.trim().is_empty() {
+            break;
+        }
         let (key, value) = line.split_once(':').ok_or("响应头缺少冒号")?;
         let value = value.trim();
         if key.trim().eq_ignore_ascii_case("location") {
-            if location.is_some() { return Err("重复LOCATION响应头"); }
+            if location.is_some() {
+                return Err("重复LOCATION响应头");
+            }
             location = Some(value);
         } else if key.trim().eq_ignore_ascii_case("st") {
             st = value;
@@ -97,11 +101,17 @@ fn parse_reply(bytes: &[u8]) -> Result<Reply<'_>, &'static str> {
             usn = value;
         }
     }
-    Ok(Reply { location: description_location(location)?, st, usn })
+    Ok(Reply {
+        location: description_location(location)?,
+        st,
+        usn,
+    })
 }
 
 fn description_location(location: Option<&str>) -> Result<&str, &'static str> {
-    let location = location.filter(|v| !v.is_empty()).ok_or("缺少LOCATION响应头")?;
+    let location = location
+        .filter(|v| !v.is_empty())
+        .ok_or("缺少LOCATION响应头")?;
     let url = url::Url::parse(location).map_err(|_| "LOCATION不是有效URL")?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return Err("LOCATION不是HTTP(S)设备描述地址");
@@ -111,7 +121,11 @@ fn description_location(location: Option<&str>) -> Result<&str, &'static str> {
 
 /// 将日志字段中的控制字符过滤掉，并限制长度为200个字符
 fn log_field(value: &str) -> String {
-    value.chars().filter(|c| !c.is_control()).take(200).collect()
+    value
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect()
 }
 
 /// 探测指定目标的设备，返回探测报告
@@ -124,7 +138,9 @@ async fn probe_target(
 ) -> std::io::Result<ProbeReport> {
     let socket = create_probe_socket(local_ip).await?;
     let local = socket.local_addr()?;
-    let request = format!("M-SEARCH * HTTP/1.1\r\nHOST: {destination}\r\nMAN: \"ssdp:discover\"\r\nMX: 3\r\nST: {target}\r\n\r\n");
+    let request = format!(
+        "M-SEARCH * HTTP/1.1\r\nHOST: {destination}\r\nMAN: \"ssdp:discover\"\r\nMX: 3\r\nST: {target}\r\n\r\n"
+    );
     let started = Instant::now();
     let deadline = started + window;
     let retry_at = started + Duration::from_secs(1);
@@ -200,7 +216,9 @@ async fn probe_target(
     log::info!(target: "DLNA_SSDP", "目标探测结果：目标={}，本地={}，发送={}，UDP收到={}，响应拒绝={}，重复={}，描述地址={}，收发错误={}，耗时={}ms", target, local, report.sent, report.received, report.rejected, report.duplicates, report.locations.len(), report.errors, started.elapsed().as_millis());
     // 没有可用结果时保留收发错误，供宿主区分网络失败与空列表。
     if report.locations.is_empty() {
-        if let Some(error) = last_error { return Err(error); }
+        if let Some(error) = last_error {
+            return Err(error);
+        }
     }
     Ok(report)
 }

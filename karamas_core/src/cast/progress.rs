@@ -1,6 +1,6 @@
 //! 投屏进度条
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 use tokio::sync::Mutex;
 
@@ -58,7 +58,10 @@ impl LocalProgressTracker {
     async fn running_secs(&self) -> u32 {
         let offset = self.start_offset.load(Ordering::Relaxed);
         let guard = self.started_at.lock().await;
-        let elapsed = guard.as_ref().map(|t| t.elapsed().as_secs() as u32).unwrap_or(0);
+        let elapsed = guard
+            .as_ref()
+            .map(|t| t.elapsed().as_secs() as u32)
+            .unwrap_or(0);
         offset + elapsed
     }
 

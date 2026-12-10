@@ -21,7 +21,10 @@ pub(super) fn base_params(buvid: &str) -> Vec<(String, String)> {
         ("local_id".into(), buvid.into()),
         ("mobi_app".into(), "android_tv_yst".into()),
         ("platform".into(), "android".into()),
-        ("statistics".into(), r#"{"appId":"18","platform":"3","version":"108500"}"#.into()),
+        (
+            "statistics".into(),
+            r#"{"appId":"18","platform":"3","version":"108500"}"#.into(),
+        ),
         ("ts".into(), now_ts().to_string()),
     ]
 }

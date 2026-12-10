@@ -6,8 +6,8 @@ use crate::media::{
 };
 use actix_files::NamedFile;
 use actix_web::{
-    body::{BodySize, BoxBody, MessageBody},
     HttpRequest, HttpResponse,
+    body::{BodySize, BoxBody, MessageBody},
 };
 use bytes::Bytes;
 use std::{

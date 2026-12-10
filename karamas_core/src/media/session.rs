@@ -102,7 +102,11 @@ impl MediaSession {
         match media.as_ref() {
             SessionMedia::Seekable { .. } => Some(self.audio_delay_ms),
             SessionMedia::Mp4(_) => Some(0),
-            SessionMedia::Hls(_) => Some(if self.hls_direct { 0 } else { self.audio_delay_ms }),
+            SessionMedia::Hls(_) => Some(if self.hls_direct {
+                0
+            } else {
+                self.audio_delay_ms
+            }),
             SessionMedia::Live(media) if media.supports_audio_delay() => Some(self.audio_delay_ms),
             _ => None,
         }

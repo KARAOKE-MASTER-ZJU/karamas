@@ -165,7 +165,10 @@ async fn recast_rejects_duplicates_and_masks_old_end_progress() {
         recast_with_caster(&caster, &gate, &cache, &playback),
         async {
             caster.started.notified().await;
-            assert_eq!(recast_with_caster(&caster, &gate, &cache, &playback).await, -2);
+            assert_eq!(
+                recast_with_caster(&caster, &gate, &cache, &playback).await,
+                -2
+            );
             let mut state = gate.lock().await;
             let revision = state.revision();
             let (current, total) = state.filter(revision, 298, 300);
@@ -186,10 +189,16 @@ async fn recast_failure_releases_busy_state_for_another_attempt() {
     let cache = Mutex::new(Default::default());
     let playback = Mutex::new(());
     caster.reply.notify_one();
-    assert_eq!(recast_with_caster(&caster, &gate, &cache, &playback).await, -1);
+    assert_eq!(
+        recast_with_caster(&caster, &gate, &cache, &playback).await,
+        -1
+    );
     caster.fail = false;
     caster.reply.notify_one();
-    assert_eq!(recast_with_caster(&caster, &gate, &cache, &playback).await, 1);
+    assert_eq!(
+        recast_with_caster(&caster, &gate, &cache, &playback).await,
+        1
+    );
     let mut state = gate.lock().await;
     let revision = state.revision();
     assert_eq!(state.filter(revision, 298, 180), (0, 180));
@@ -200,10 +209,16 @@ async fn recast_failure_releases_busy_state_for_another_attempt() {
 #[tokio::test]
 async fn missing_current_song_does_not_send_a_play_command() {
     let caster = TestCaster::new(false, false);
-    assert_eq!(recast_with_caster(
-        &caster, &Mutex::new(Default::default()),
-        &Mutex::new(Default::default()), &Mutex::new(()),
-    ).await, 0);
+    assert_eq!(
+        recast_with_caster(
+            &caster,
+            &Mutex::new(Default::default()),
+            &Mutex::new(Default::default()),
+            &Mutex::new(()),
+        )
+        .await,
+        0
+    );
     assert!(caster.songs.lock().await.is_empty());
 }
 
@@ -213,9 +228,15 @@ async fn recast_timeout_releases_busy_state_for_another_attempt() {
     let gate = setup(240).await;
     let cache = Mutex::new(Default::default());
     let playback = Mutex::new(());
-    assert_eq!(recast_with_caster(&caster, &gate, &cache, &playback).await, -1);
+    assert_eq!(
+        recast_with_caster(&caster, &gate, &cache, &playback).await,
+        -1
+    );
     caster.reply.notify_one();
-    assert_eq!(recast_with_caster(&caster, &gate, &cache, &playback).await, 1);
+    assert_eq!(
+        recast_with_caster(&caster, &gate, &cache, &playback).await,
+        1
+    );
 }
 
 async fn setup(current: i32) -> Mutex<progress_gate::ProgressGate> {
@@ -287,7 +308,6 @@ async fn late_success_cannot_release_a_newer_switch() {
     assert!(!state.auto_next.observe(300, 300));
     assert_eq!(state.filter(rev, 0, 180), (-1, -1));
 }
-
 
 #[tokio::test]
 async fn reported_pause_drives_display_and_next_toggle_while_other_casters_keep_the_fallback() {

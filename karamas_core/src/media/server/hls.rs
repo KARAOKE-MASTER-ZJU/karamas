@@ -84,11 +84,9 @@ pub(super) async fn serve_track(
             if range.is_empty() {
                 return Ok(None);
             }
-            let end = range.end.min(
-                range
-                    .start
-                    .saturating_add(crate::media::cache::BLOCK_BYTES),
-            );
+            let end = range
+                .end
+                .min(range.start.saturating_add(crate::media::cache::BLOCK_BYTES));
             let data = source.read(&client, range.start..end).await?;
             Ok::<_, std::io::Error>(Some((data, end..range.end)))
         }

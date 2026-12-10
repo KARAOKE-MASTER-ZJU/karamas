@@ -17,7 +17,11 @@ pub struct BilibiliDevice {
 /// 实现 BilibiliDevice 结构体的 Display 特征
 impl std::fmt::Display for BilibiliDevice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} ({}-{}) [{}]", self.name, self.brand, self.model, self.buvid)
+        write!(
+            f,
+            "{} ({}-{}) [{}]",
+            self.name, self.brand, self.model, self.buvid
+        )
     }
 }
 
@@ -77,10 +81,9 @@ pub async fn list_devices(session: &BilibiliSession) -> Result<Vec<BilibiliDevic
         .await
         .map_err(|error| devices_request_failure("发送请求", &endpoint, started, None, error))?;
     let status = response.status();
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| devices_request_failure("读取响应", &endpoint, started, Some(status), error))?;
+    let bytes = response.bytes().await.map_err(|error| {
+        devices_request_failure("读取响应", &endpoint, started, Some(status), error)
+    })?;
     let json: Value = serde_json::from_slice(&bytes).map_err(|error| format!(
         "[Bilibili] 获取设备列表失败：步骤=解析JSON响应，请求=GET {endpoint}，耗时={}ms，超时设置={}ms，HTTP={}，错误链={error}",
         started.elapsed().as_millis(), crate::config::API_TIMEOUT.as_millis(), status.as_u16(),
@@ -105,7 +108,9 @@ fn devices_request_failure(
         causes.push(cause.to_string());
         source = cause.source();
     }
-    let http = status.map(|status| format!("，HTTP={}", status.as_u16())).unwrap_or_default();
+    let http = status
+        .map(|status| format!("，HTTP={}", status.as_u16()))
+        .unwrap_or_default();
     format!(
         "[Bilibili] 获取设备列表失败：步骤={stage}，请求=GET {endpoint}，耗时={}ms，超时设置={}ms{http}，is_timeout={}，is_connect={}，is_request={}，is_body={}，is_decode={}，错误链={}",
         started.elapsed().as_millis(),

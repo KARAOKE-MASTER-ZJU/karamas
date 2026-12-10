@@ -1,5 +1,5 @@
-use super::*;
 use super::super::{AV_TRANSPORT, DlnaController, xml_escape};
+use super::*;
 use rupnp::Device;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -21,11 +21,17 @@ async fn transport_uri_distinguishes_direct_and_proxy_urls() {
                     request.extend_from_slice(&chunk[..n]);
                     if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
                         let headers = String::from_utf8_lossy(&request[..end]);
-                        let length = headers.lines().find_map(|line| {
-                            line.to_ascii_lowercase().strip_prefix("content-length:")
-                                .and_then(|s| s.trim().parse::<usize>().ok())
-                        }).unwrap_or(0);
-                        if request.len() >= end + 4 + length { break; }
+                        let length = headers
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|s| s.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if request.len() >= end + 4 + length {
+                            break;
+                        }
                     }
                 }
                 let request = String::from_utf8(request).unwrap();
@@ -35,20 +41,42 @@ async fn transport_uri_distinguishes_direct_and_proxy_urls() {
                     soap = request;
                     r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:SetAVTransportURIResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"/></s:Body></s:Envelope>"#
                 };
-                stream.write_all(http_response(200, body).as_bytes()).await.unwrap();
+                stream
+                    .write_all(http_response(200, body).as_bytes())
+                    .await
+                    .unwrap();
             }
             soap
         });
         let controller = DlnaController::new();
         let device = controller.get_device_from_url(&base).await.unwrap();
         if direct {
-            controller.set_avtransport_url(&device, original, "").await.unwrap();
+            controller
+                .set_avtransport_url(&device, original, "")
+                .await
+                .unwrap();
         } else {
-            controller.set_avtransport_uri(&device, original, "", "127.0.0.1".parse().unwrap(), 8080).await.unwrap();
+            controller
+                .set_avtransport_uri(&device, original, "", "127.0.0.1".parse().unwrap(), 8080)
+                .await
+                .unwrap();
         }
-        let soap = tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
-        let expected = if direct { original.to_owned() } else { format!("http://127.0.0.1:8080/{original}") };
-        assert!(soap.contains(&format!("<CurrentURI>{}</CurrentURI>", xml_escape(&expected))), "{soap}");
+        let soap = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+        let expected = if direct {
+            original.to_owned()
+        } else {
+            format!("http://127.0.0.1:8080/{original}")
+        };
+        assert!(
+            soap.contains(&format!(
+                "<CurrentURI>{}</CurrentURI>",
+                xml_escape(&expected)
+            )),
+            "{soap}"
+        );
     }
 }
 

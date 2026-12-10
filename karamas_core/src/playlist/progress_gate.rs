@@ -90,7 +90,9 @@ impl ProgressGate {
 
     /// 设备已确认在播放这首歌。
     pub(crate) fn is_confirmed(&self, url: &str) -> bool {
-        self.song.as_ref().is_some_and(|(_, current)| current == url)
+        self.song
+            .as_ref()
+            .is_some_and(|(_, current)| current == url)
             && matches!(self.phase, Phase::Ready | Phase::ProtectingUntil(_))
     }
 

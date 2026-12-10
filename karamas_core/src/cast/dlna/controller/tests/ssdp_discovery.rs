@@ -90,10 +90,21 @@ fn parses_case_insensitive_headers_and_retains_query_for_request_only() {
 #[test]
 fn rejects_malformed_or_non_description_responses_with_specific_reasons() {
     assert!(matches!(parse_reply(b"\xff"), Err("响应不是UTF-8")));
-    assert!(matches!(parse_reply(b"NOTIFY * HTTP/1.1\r\n\r\n"), Err("不是HTTP 200 SSDP响应")));
-    assert!(matches!(parse_reply(b"HTTP/1.1 200 OK\r\nST: ssdp:all\r\n\r\n"), Err("缺少LOCATION响应头")));
+    assert!(matches!(
+        parse_reply(b"NOTIFY * HTTP/1.1\r\n\r\n"),
+        Err("不是HTTP 200 SSDP响应")
+    ));
+    assert!(matches!(
+        parse_reply(b"HTTP/1.1 200 OK\r\nST: ssdp:all\r\n\r\n"),
+        Err("缺少LOCATION响应头")
+    ));
     assert!(parse_reply(response("file:///secret").as_bytes()).is_err());
-    assert!(parse_reply(b"HTTP/1.1 200 OK\r\nLOCATION: http://host/a\r\nlocation: http://host/b\r\n\r\n").is_err());
+    assert!(
+        parse_reply(
+            b"HTTP/1.1 200 OK\r\nLOCATION: http://host/a\r\nlocation: http://host/b\r\n\r\n"
+        )
+        .is_err()
+    );
 }
 
 #[tokio::test]
@@ -191,7 +202,15 @@ async fn target_comparison_finds_device_that_only_answers_ssdp_all_and_deduplica
 #[tokio::test]
 async fn silent_endpoint_completes_with_zero_received_datagrams() {
     let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let report = probe_target(TARGETS[0], Ipv4Addr::LOCALHOST, server.local_addr().unwrap(), Duration::from_millis(50), &|_| {}).await.unwrap();
+    let report = probe_target(
+        TARGETS[0],
+        Ipv4Addr::LOCALHOST,
+        server.local_addr().unwrap(),
+        Duration::from_millis(50),
+        &|_| {},
+    )
+    .await
+    .unwrap();
     assert_eq!(report.received, 0);
     assert_eq!(report.rejected, 0);
     assert!(report.locations.is_empty());

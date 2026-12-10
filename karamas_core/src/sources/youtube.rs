@@ -1,6 +1,6 @@
 //! Resolve a YouTube page to compatible MP4 DASH tracks on both desktop and Android.
 //! Stream URLs are short-lived and must remain inside the current media session.
-//! 
+//!
 //! 解析 YouTube 页面为兼容的 MP4 DASH 轨道，适用于桌面和 Android。
 //! 流 URL 是短生命周期的，必须在当前媒体会话中使用。
 use innertube_rs::{Innertube, StreamingFormat, endpoints::player::resolve_stream_url_full};
@@ -292,7 +292,8 @@ mod tests {
         let sessions = Arc::new(MediaSessions::default());
         let session = sessions.activate_with_format(
             "https://www.youtube.com/watch?v=_1gTMhvRtB8",
-            quality, crate::cast::MediaFormat::Dash,
+            quality,
+            crate::cast::MediaFormat::Dash,
         );
         let started = std::time::Instant::now();
         let client = reqwest::Client::new();

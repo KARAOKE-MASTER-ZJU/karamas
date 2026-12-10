@@ -20,7 +20,8 @@ impl PlaylistManager {
     /// the sync loop's hash or suppressing its playback callback.
     pub(crate) async fn current_song_snapshot(
         &self,
-    ) -> Result<crate::playlist::parts::CurrentSongSnapshot, crate::playlist::parts::PartError> {
+    ) -> Result<crate::playlist::parts::CurrentSongSnapshot, crate::playlist::parts::PartError>
+    {
         use crate::playlist::parts::{CurrentSongSnapshot, PartError};
         let json: serde_json::Value = self
             .client
@@ -154,12 +155,18 @@ impl PlaylistManager {
     /// 使用当前歌单 hash 请求切歌。
     pub async fn switch_song(&mut self, next: bool) -> Result<(), String> {
         let hash = self.current_hash().await;
-        self.switch_song_with_hash(next, &hash).await.map_err(|e| e.to_string())
+        self.switch_song_with_hash(next, &hash)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     /// 读取最近同步的歌单 hash。
     pub(crate) async fn current_hash(&self) -> String {
-        self.hash.lock().await.clone().unwrap_or_else(|| "EMPTY_LIST_HASH".into())
+        self.hash
+            .lock()
+            .await
+            .clone()
+            .unwrap_or_else(|| "EMPTY_LIST_HASH".into())
     }
 
     /// 使用指定歌单 hash 请求切歌。
@@ -174,7 +181,12 @@ impl PlaylistManager {
     /// 构建携带歌单 hash 的切歌请求。
     /// 重试时克隆同一请求，沿用同一个 request-id，点歌台据此忽略重复切歌。
     pub(crate) fn switch_request(&self, next: bool, hash: &str) -> reqwest::RequestBuilder {
-        let url = format!("{}/api/{}Song?roomId={}", self.url, if next {"next"} else {"prev"}, self.room_id);
+        let url = format!(
+            "{}/api/{}Song?roomId={}",
+            self.url,
+            if next { "next" } else { "prev" },
+            self.room_id
+        );
         self.client
             .post(url)
             .header("request-id", uuid::Uuid::new_v4().to_string())
@@ -182,17 +194,25 @@ impl PlaylistManager {
     }
 
     /// 发送切歌请求，区分可重试错误和请求拒绝。
-    pub(crate) async fn send_switch_request(request: reqwest::RequestBuilder) -> Result<(), SwitchSongError> {
+    pub(crate) async fn send_switch_request(
+        request: reqwest::RequestBuilder,
+    ) -> Result<(), SwitchSongError> {
         let resp = request
             .send()
             .await
             .map_err(|e| SwitchSongError::Retryable(format!("发送请求失败: {}", e)))?;
         let status = resp.status();
         if status.is_server_error() || status.as_u16() == 408 || status.as_u16() == 429 {
-            return Err(SwitchSongError::Retryable(format!("请求失败: HTTP {}", status)));
+            return Err(SwitchSongError::Retryable(format!(
+                "请求失败: HTTP {}",
+                status
+            )));
         }
         if !status.is_success() {
-            return Err(SwitchSongError::Rejected(format!("请求失败: HTTP {}", status)));
+            return Err(SwitchSongError::Rejected(format!(
+                "请求失败: HTTP {}",
+                status
+            )));
         }
         let resp_json: serde_json::Value = resp
             .json()
@@ -205,7 +225,10 @@ impl PlaylistManager {
             return Err(SwitchSongError::Retryable("点歌台仍在处理同一请求".into()));
         }
         if !resp_json["success"].as_bool().unwrap_or(false) {
-            return Err(SwitchSongError::Rejected(format!("请求失败: {}", resp_json)));
+            return Err(SwitchSongError::Rejected(format!(
+                "请求失败: {}",
+                resp_json
+            )));
         }
 
         Ok(())

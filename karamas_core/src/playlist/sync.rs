@@ -46,7 +46,10 @@ impl PlaylistManager {
         if mode.to_uppercase() != "POLLING" {
             self.start_ws_update(runtime, f_on_update, remote)
         } else {
-            if remote.as_ref().is_some_and(|remote| *remote.control.enabled.borrow()) {
+            if remote
+                .as_ref()
+                .is_some_and(|remote| *remote.control.enabled.borrow())
+            {
                 warn!("HTTP 轮询模式不承载遥控协议，网页遥控不可用");
             }
             self.start_periodic_update(runtime, f_on_update)
@@ -110,7 +113,9 @@ impl PlaylistManager {
                 _ => None,
             }
         };
-        let Some(renext) = unconfirmed else { return Ok(()) };
+        let Some(renext) = unconfirmed else {
+            return Ok(());
+        };
         let mut gate = self.progress_gate.lock().await;
         if gate.song() == song {
             return Ok(());

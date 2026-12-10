@@ -181,7 +181,8 @@ impl DlnaController {
                 rupnp::Error::ParseError("无法解析设备XML URL")
             })?;
 
-        let device = match timeout(DEVICE_DISCOVERY_TIMEOUT, crate::lan::device_from_url(uri)).await {
+        let device = match timeout(DEVICE_DISCOVERY_TIMEOUT, crate::lan::device_from_url(uri)).await
+        {
             Ok(Ok(device)) => device,
             Ok(Err(error)) => {
                 log::error!(target: "DLNA_DISCOVERY", "手动连接失败：步骤=获取/解析设备描述，描述地址={}，耗时={}ms，错误={}", endpoint, started.elapsed().as_millis(), error);

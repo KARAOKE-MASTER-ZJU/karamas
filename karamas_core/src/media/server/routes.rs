@@ -32,22 +32,30 @@ pub async fn proxy_handler(
     let is_session_path = origin_url.starts_with("__ktv_media/");
     if is_session_path {
         let Some(session) = crate::media::session::generation_from_path(&origin_url)
-            .and_then(|generation| shared_state.media_sessions.get(generation)) else {
-                return Ok(HttpResponse::Gone().finish());
-            };
+            .and_then(|generation| shared_state.media_sessions.get(generation))
+        else {
+            return Ok(HttpResponse::Gone().finish());
+        };
         if req.method() == actix_web::http::Method::OPTIONS {
             return Ok(super::hls::cors(&mut HttpResponse::NoContent()).finish());
         }
         let media = match session.prepare(client.get_ref()).await {
             Ok(media) => media,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => return Ok(HttpResponse::Gone().finish()),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                return Ok(HttpResponse::Gone().finish());
+            }
             Err(error) => {
                 log::error!(target: "DLNA1080", "媒体会话准备失败: generation={}, error={}", session.generation, error);
                 return Err(actix_web::error::ErrorBadGateway(error));
             }
         };
-        if matches!(media.as_ref(), SessionMedia::Direct(_) | SessionMedia::Mp4(_) | SessionMedia::Flv { .. } | SessionMedia::Seekable { .. })
-            && origin_url != session.path()
+        if matches!(
+            media.as_ref(),
+            SessionMedia::Direct(_)
+                | SessionMedia::Mp4(_)
+                | SessionMedia::Flv { .. }
+                | SessionMedia::Seekable { .. }
+        ) && origin_url != session.path()
         {
             return Ok(super::hls::cors(&mut HttpResponse::NotFound()).finish());
         }
@@ -57,11 +65,18 @@ pub async fn proxy_handler(
             .map_or("", |(_, name)| name);
         match media.as_ref() {
             SessionMedia::Live(live) => {
-                return super::live::serve(&req, client.get_ref(), session.clone(), live, name).await;
+                return super::live::serve(&req, client.get_ref(), session.clone(), live, name)
+                    .await;
             }
             SessionMedia::Hls(playlists) => {
                 if let Some(source) = playlists.proxy_source(name) {
-                    return super::hls::serve_track(&req, client.get_ref(), session.clone(), source).await;
+                    return super::hls::serve_track(
+                        &req,
+                        client.get_ref(),
+                        session.clone(),
+                        source,
+                    )
+                    .await;
                 }
                 let Some(playlist) = playlists.playlist(name) else {
                     return Ok(HttpResponse::NotFound().finish());
@@ -78,13 +93,23 @@ pub async fn proxy_handler(
                 return Ok(response.body(playlist.to_owned()));
             }
             SessionMedia::Seekable { mp4, cache } => {
-                return Ok(crate::media::mp4::http::serve(&req, mp4.clone(), cache.clone(), session.generation));
+                return Ok(crate::media::mp4::http::serve(
+                    &req,
+                    mp4.clone(),
+                    cache.clone(),
+                    session.generation,
+                ));
             }
             SessionMedia::Flv { url, .. } => {
                 let referer = format!("{}/", url.origin().ascii_serialization());
                 return super::hls::serve_track_with_referer(
-                    &req, client.get_ref(), session.clone(), url.as_str(), &referer,
-                ).await;
+                    &req,
+                    client.get_ref(),
+                    session.clone(),
+                    url.as_str(),
+                    &referer,
+                )
+                .await;
             }
             SessionMedia::Direct(url) | SessionMedia::Mp4(url) => {
                 // Progress reads durations by playlist song, including its page suffix.
@@ -147,7 +172,11 @@ pub async fn proxy_handler(
             part.strip_prefix("qn=")
                 .and_then(|value| value.parse::<u32>().ok())
         })
-        .unwrap_or_else(|| crate::cast::dlna::settings::get_dlna_media_quality().0.as_qn());
+        .unwrap_or_else(|| {
+            crate::cast::dlna::settings::get_dlna_media_quality()
+                .0
+                .as_qn()
+        });
     let start_secs = req
         .query_string()
         .split('&')
@@ -166,7 +195,8 @@ pub async fn proxy_handler(
             .ok_or_else(|| actix_web::error::ErrorBadRequest("不支持的清晰度"))?;
         let format = crate::cast::dlna::settings::get_dlna_media_quality().1;
         let resolved = get_bilibili_media_with_format(bv_id, page, qn.as_qn(), format, true)
-            .await.map_err(actix_web::error::ErrorBadGateway)?;
+            .await
+            .map_err(actix_web::error::ErrorBadGateway)?;
         crate::cast::dlna::settings::set_dlna_actual_quality((resolved.quality, resolved.format));
         resolved.media
     };
@@ -200,11 +230,11 @@ pub async fn proxy_handler(
             &audio_url,
             start_secs,
         )
-            .await
-            .map_err(|error| {
-                log::error!(target: "DLNA1080", "创建混流响应失败: {}", error);
-                actix_web::error::ErrorInternalServerError(error)
-            })?;
+        .await
+        .map_err(|error| {
+            log::error!(target: "DLNA1080", "创建混流响应失败: {}", error);
+            actix_web::error::ErrorInternalServerError(error)
+        })?;
         let mut response = HttpResponse::Ok();
         response.insert_header(("Content-Type", "video/mp4"));
         response.insert_header(("Accept-Ranges", "none"));
@@ -415,7 +445,10 @@ mod tests {
                         .method(method.clone())
                         .peer_addr("192.0.2.10:50000".parse().unwrap())
                         .to_request();
-                    assert_eq!(test::call_service(&app, request).await.status(), StatusCode::FORBIDDEN);
+                    assert_eq!(
+                        test::call_service(&app, request).await.status(),
+                        StatusCode::FORBIDDEN
+                    );
                 }
             }
             let path = format!("/{}", state.media_sessions.proxy_path("__ktv_media/1.mp4"));
@@ -433,31 +466,52 @@ mod tests {
 
     #[actix_web::test]
     async fn obsolete_session_head_returns_gone_without_upstream_access() {
-        use crate::{SharedState, media::session::MediaSessions, cast::Quality};
+        use crate::{SharedState, cast::Quality, media::session::MediaSessions};
         use std::sync::Arc;
         let sessions = Arc::new(MediaSessions::default());
         let old = sessions.activate_with_format(
             "https://example.invalid/old.mp4",
-            Quality::P720, crate::cast::MediaFormat::Hls,
+            Quality::P720,
+            crate::cast::MediaFormat::Hls,
         );
         sessions.activate_with_format(
             "https://example.invalid/current.mp4",
-            Quality::P720, crate::cast::MediaFormat::Mp4,
+            Quality::P720,
+            crate::cast::MediaFormat::Mp4,
         );
         let state = web::Data::new(SharedState {
             proxy_device_ip: "127.0.0.1".parse().unwrap(),
             duration_cache: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             media_sessions: sessions.clone(),
         });
-        let app = actix_web::test::init_service(App::new().app_data(state).app_data(web::Data::new(Client::new())).service(proxy_handler)).await;
-        for path in [old.path(), format!("__ktv_media/{}.mp4", old.generation), format!("__ktv_media/{}/video.mp4", old.generation), format!("__ktv_media/{}/audio.mp4", old.generation)] {
-            for method in [actix_web::http::Method::GET, actix_web::http::Method::HEAD, actix_web::http::Method::OPTIONS] {
-                let request = actix_web::test::TestRequest::with_uri(&format!("/{}", sessions.proxy_path(&path)))
-                    .peer_addr("127.0.0.1:50000".parse().unwrap()).method(method).to_request();
+        let app = actix_web::test::init_service(
+            App::new()
+                .app_data(state)
+                .app_data(web::Data::new(Client::new()))
+                .service(proxy_handler),
+        )
+        .await;
+        for path in [
+            old.path(),
+            format!("__ktv_media/{}.mp4", old.generation),
+            format!("__ktv_media/{}/video.mp4", old.generation),
+            format!("__ktv_media/{}/audio.mp4", old.generation),
+        ] {
+            for method in [
+                actix_web::http::Method::GET,
+                actix_web::http::Method::HEAD,
+                actix_web::http::Method::OPTIONS,
+            ] {
+                let request = actix_web::test::TestRequest::with_uri(&format!(
+                    "/{}",
+                    sessions.proxy_path(&path)
+                ))
+                .peer_addr("127.0.0.1:50000".parse().unwrap())
+                .method(method)
+                .to_request();
                 let response = actix_web::test::call_service(&app, request).await;
                 assert_eq!(response.status(), actix_web::http::StatusCode::GONE);
             }
         }
     }
-
 }

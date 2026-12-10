@@ -60,7 +60,10 @@ pub(crate) async fn fetch(
     Ok((effective, read_body(response, limit).await?))
 }
 
-pub(super) async fn read_body(response: reqwest::Response, limit: usize) -> io::Result<bytes::Bytes> {
+pub(super) async fn read_body(
+    response: reqwest::Response,
+    limit: usize,
+) -> io::Result<bytes::Bytes> {
     let mut stream = response.bytes_stream();
     let mut data = bytes::BytesMut::new();
     while let Some(chunk) = stream.next().await {

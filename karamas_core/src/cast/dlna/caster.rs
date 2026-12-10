@@ -75,30 +75,31 @@ impl DlnaCaster {
         let sequence = self
             .seek_sequence
             .load(std::sync::atomic::Ordering::Relaxed);
-        let session = self
-            .sessions
-            .as_ref()
-            .map(|sessions| {
-                if hls_direct {
-                    sessions.activate_hls_with_format(song, preferred.0, format)
-                } else if !hls_enabled {
-                    sessions.activate_with_formats(
-                        song,
-                        preferred.0,
-                        format,
-                        &[MediaFormat::Mp4, MediaFormat::Dash],
-                    )
-                } else {
-                    sessions.activate_with_format(song, preferred.0, format)
-                }
-            });
+        let session = self.sessions.as_ref().map(|sessions| {
+            if hls_direct {
+                sessions.activate_hls_with_format(song, preferred.0, format)
+            } else if !hls_enabled {
+                sessions.activate_with_formats(
+                    song,
+                    preferred.0,
+                    format,
+                    &[MediaFormat::Mp4, MediaFormat::Dash],
+                )
+            } else {
+                sessions.activate_with_format(song, preferred.0, format)
+            }
+        });
         // 先识别页面配置，直播固定走会话代理；探测结果由会话缓存，准备媒体时不重复取页。
         let live = if let Some(session) = &session {
-            session.detect_live(&self.media_client).await
+            session
+                .detect_live(&self.media_client)
+                .await
                 .map_err(|error| self.failure("识别媒体", error))?
         } else {
-            crate::sources::live::resolve(&self.media_client, song).await
-                .map_err(|error| self.failure("识别媒体", error))?.is_some()
+            crate::sources::live::resolve(&self.media_client, song)
+                .await
+                .map_err(|error| self.failure("识别媒体", error))?
+                .is_some()
         };
         if live && session.is_none() {
             return Err(CastError::Device("直播媒体代理尚未初始化".into()));
@@ -255,8 +256,10 @@ impl DlnaCaster {
     }
 
     fn failure(&self, step: &str, error: impl std::fmt::Display) -> CastError {
-        let message = format!("[DLNA] {}失败：设备={}，设备地址={}，错误={}",
-            step, self.device.friendly_name, self.device.location, error);
+        let message = format!(
+            "[DLNA] {}失败：设备={}，设备地址={}，错误={}",
+            step, self.device.friendly_name, self.device.location, error
+        );
         log::warn!("{}", message);
         CastError::Device(message)
     }
@@ -269,9 +272,15 @@ impl DlnaCaster {
 }
 
 /// 解析直连媒体链接，返回媒体地址或错误信息
-async fn resolve_direct_url(song: &str, quality: Quality, format: MediaFormat) -> Result<(String, Quality), CastError> {
+async fn resolve_direct_url(
+    song: &str,
+    quality: Quality,
+    format: MediaFormat,
+) -> Result<(String, Quality), CastError> {
     if crate::sources::youtube::is_youtube_url(song) {
-        return Err(CastError::Device("此媒体需要在线混流，请启用 DLNA 媒体代理".into()));
+        return Err(CastError::Device(
+            "此媒体需要在线混流，请启用 DLNA 媒体代理".into(),
+        ));
     }
     let bilibili = crate::sources::bilibili::parse_bilibili_video(song);
     if bilibili.is_err() && (song.starts_with("http://") || song.starts_with("https://")) {
@@ -279,8 +288,14 @@ async fn resolve_direct_url(song: &str, quality: Quality, format: MediaFormat) -
     }
     let (bvid, page) = bilibili.map_err(CastError::Device)?;
     let resolved = crate::sources::bilibili::get_bilibili_media_with_format(
-        &bvid, Some(page), quality.as_qn(), format, false,
-    ).await.map_err(CastError::Device)?;
+        &bvid,
+        Some(page),
+        quality.as_qn(),
+        format,
+        false,
+    )
+    .await
+    .map_err(CastError::Device)?;
     match resolved.media {
         crate::sources::bilibili::BilibiliMedia::Direct { url } => Ok((url, resolved.quality)),
         _ => Err(CastError::Device("直连模式需要 MP4 媒体".into())),
@@ -332,7 +347,9 @@ impl Caster for DlnaCaster {
     /// 继续播放
     async fn resume(&self) -> Result<(), CastError> {
         let _transport = self.transport.lock().await;
-        self.controller.play(&self.device).await
+        self.controller
+            .play(&self.device)
+            .await
             .map_err(|error| self.failure("继续播放", error))?;
         self.playback().update(None, Some(true));
         Ok(())
@@ -341,7 +358,9 @@ impl Caster for DlnaCaster {
     /// 暂停播放
     async fn pause(&self) -> Result<(), CastError> {
         let _transport = self.transport.lock().await;
-        self.controller.pause(&self.device).await
+        self.controller
+            .pause(&self.device)
+            .await
             .map_err(|error| self.failure("暂停", error))?;
         self.playback().update(None, Some(false));
         Ok(())
@@ -352,15 +371,20 @@ impl Caster for DlnaCaster {
         self.seek_sequence
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _transport = self.transport.lock().await;
-        let result = self.controller.stop(&self.device).await
+        let result = self
+            .controller
+            .stop(&self.device)
+            .await
             .map_err(|error| self.failure("停止播放", error));
         if result.is_ok() {
             self.playback().update(None, Some(false));
         }
         if let Some(sessions) = &self.sessions {
             // 停止接收端后取消已加载的直播会话，拒绝后续分片请求。
-            if let Some(session) = sessions.get(self.loaded_generation.load(std::sync::atomic::Ordering::Relaxed))
-                && session.is_live()
+            if let Some(session) = sessions.get(
+                self.loaded_generation
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            ) && session.is_live()
             {
                 session.cancel();
             }
@@ -371,7 +395,9 @@ impl Caster for DlnaCaster {
     /// 播放指定位置
     async fn seek(&self, secs: u32) -> Result<(), CastError> {
         if !self.capabilities().seek {
-            return Err(CastError::Device("直播暂不支持调整进度，请使用重新投屏回到直播".into()));
+            return Err(CastError::Device(
+                "直播暂不支持调整进度，请使用重新投屏回到直播".into(),
+            ));
         }
         let loaded_generation = self
             .loaded_generation
@@ -536,12 +562,19 @@ impl Caster for DlnaCaster {
     }
 
     /// 保存偏好，当前曲目按可用点选择；临时回退不覆盖偏好。
-    async fn set_media_quality(&self, quality: Quality, format: MediaFormat) -> Result<(), CastError> {
+    async fn set_media_quality(
+        &self,
+        quality: Quality,
+        format: MediaFormat,
+    ) -> Result<(), CastError> {
         if format == MediaFormat::Hls && !crate::cast::dlna::settings::get_dlna_hls_direct() {
             return Err(CastError::Device("请先开启 HLS 播放".into()));
         }
         let previous = crate::cast::dlna::settings::get_dlna_media_quality();
-        if previous == (quality, format) && self.get_quality()? == quality && self.get_media_format() == Some(format) {
+        if previous == (quality, format)
+            && self.get_quality()? == quality
+            && self.get_media_format() == Some(format)
+        {
             return Ok(());
         }
         log::info!(target: "DLNA1080", "切换 DLNA 清晰度偏好: {:?} -> {:?}", previous, (quality, format));
@@ -549,7 +582,8 @@ impl Caster for DlnaCaster {
             .playback_snapshot()
             .map(|state| state.progress.current_secs)
             .unwrap_or(0);
-        crate::cast::dlna::settings::set_dlna_media_quality(quality, format).map_err(|error| CastError::Device(error.to_string()))?;
+        crate::cast::dlna::settings::set_dlna_media_quality(quality, format)
+            .map_err(|error| CastError::Device(error.to_string()))?;
 
         // Re-open the same proxy URL so the renderer immediately requests the
         // newly selected representation. Keep the old position when possible.
@@ -600,11 +634,21 @@ mod tests {
     async fn direct_url_preserves_signed_mp4_and_rejects_unsupported_sources() {
         let preferred = (super::Quality::P720, super::MediaFormat::Mp4);
         let url = "https://cdn.example/video.mp4?token=a%2Bb&expires=42";
-        assert_eq!(resolve_direct_url(url, preferred.0, preferred.1).await.unwrap().0, url);
-        assert!(
-            resolve_direct_url("https://www.youtube.com/watch?v=test", preferred.0, preferred.1)
+        assert_eq!(
+            resolve_direct_url(url, preferred.0, preferred.1)
                 .await
-                .is_err()
+                .unwrap()
+                .0,
+            url
+        );
+        assert!(
+            resolve_direct_url(
+                "https://www.youtube.com/watch?v=test",
+                preferred.0,
+                preferred.1
+            )
+            .await
+            .is_err()
         );
         assert!(
             resolve_direct_url("invalid-page0", preferred.0, preferred.1)

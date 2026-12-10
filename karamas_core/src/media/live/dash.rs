@@ -224,8 +224,8 @@ impl Dash {
                     )?;
                     file(&data)
                 })
-                    .await
-                    .map_err(io::Error::other)?
+                .await
+                .map_err(io::Error::other)?
             })
             .await
             .cloned()

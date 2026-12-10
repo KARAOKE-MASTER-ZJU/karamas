@@ -349,16 +349,10 @@ async fn heartbeat_sync_plays_missed_song_and_later_updates_do_not_replay_it() {
             played.send(url).unwrap();
         })
     };
-    manager
-        .sync_playlist(&mut callback, true)
-        .await
-        .unwrap();
+    manager.sync_playlist(&mut callback, true).await.unwrap();
     assert_eq!(received.try_recv().unwrap(), "BV-A");
     // No WS notification: the heartbeat uses this same operation and must play B.
-    manager
-        .sync_playlist(&mut callback, true)
-        .await
-        .unwrap();
+    manager.sync_playlist(&mut callback, true).await.unwrap();
     assert_eq!(received.try_recv().unwrap(), "BV-B");
     assert_eq!(progress(&manager, 1, 180).await, (1, 180));
     // A manual refresh and a later queue-only update must not replay B.
@@ -406,28 +400,17 @@ async fn failed_sync_preserves_handled_song_and_next_sync_recovers() {
         played.send(url).unwrap();
         Box::pin(async {})
     };
-    manager
-        .sync_playlist(&mut callback, true)
-        .await
-        .unwrap();
+    manager.sync_playlist(&mut callback, true).await.unwrap();
     assert_eq!(received.try_recv().unwrap(), "BV-A");
     phase.store(1, Ordering::SeqCst);
-    assert!(
-        manager
-            .sync_playlist(&mut callback, true)
-            .await
-            .is_err()
-    );
+    assert!(manager.sync_playlist(&mut callback, true).await.is_err());
     assert_eq!(
         *manager.last_handled_song.lock().await,
         Some((Some("A".into()), "BV-A".into()))
     );
     assert!(received.try_recv().is_err());
     phase.store(2, Ordering::SeqCst);
-    manager
-        .sync_playlist(&mut callback, true)
-        .await
-        .unwrap();
+    manager.sync_playlist(&mut callback, true).await.unwrap();
     assert_eq!(received.try_recv().unwrap(), "BV-B");
     handle.stop(true).await;
 }
@@ -454,10 +437,7 @@ async fn part_edit_preserves_title_and_sync_replays_same_id_only_once() {
             played.send(url).unwrap();
         })
     };
-    manager
-        .sync_playlist(&mut callback, true)
-        .await
-        .unwrap();
+    manager.sync_playlist(&mut callback, true).await.unwrap();
     assert_eq!(received.try_recv().unwrap(), "BV1LS4MzKE8y-page0");
     let selection = CurrentSongSnapshot {
         song_id: "A".into(),
@@ -475,20 +455,11 @@ async fn part_edit_preserves_title_and_sync_replays_same_id_only_once() {
     assert_eq!(progress(&manager, 12, 357).await, (12, 357));
     request(&mut requests).await;
     let body = request(&mut requests).await;
-    assert_eq!(
-        body,
-        json!({"songId":"A","patch":{"url":second}})
-    );
-    manager
-        .sync_playlist(&mut callback, true)
-        .await
-        .unwrap();
+    assert_eq!(body, json!({"songId":"A","patch":{"url":second}}));
+    manager.sync_playlist(&mut callback, true).await.unwrap();
     assert_eq!(received.try_recv().unwrap(), "BV1LS4MzKE8y-page1");
     assert_eq!(progress(&manager, 1, 226).await, (1, 226));
-    manager
-        .sync_playlist(&mut callback, true)
-        .await
-        .unwrap();
+    manager.sync_playlist(&mut callback, true).await.unwrap();
     assert!(received.try_recv().is_err());
     server.abort();
 }

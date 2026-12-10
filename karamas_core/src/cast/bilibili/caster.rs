@@ -37,7 +37,7 @@ impl BilibiliCaster {
             broadcast: BroadcastReceiver::new(buvid),
             #[cfg(test)]
             test_api: None,
-            quality: AtomicU32::new(Quality::default().as_qn()) ,
+            quality: AtomicU32::new(Quality::default().as_qn()),
             danmaku: AtomicBool::new(false),
         }
     }
@@ -98,7 +98,10 @@ impl BilibiliCaster {
         if let Some(session) = &session {
             full_extra["bizSessionId"] = session.id.as_str().into();
         }
-        if let (Some(obj), Some(extra)) = (full_extra.as_object_mut(), extra_override.as_ref().and_then(|v| v.as_object())) {
+        if let (Some(obj), Some(extra)) = (
+            full_extra.as_object_mut(),
+            extra_override.as_ref().and_then(|v| v.as_object()),
+        ) {
             for (k, v) in extra {
                 obj.insert(k.clone(), v.clone());
             }
@@ -119,7 +122,13 @@ impl BilibiliCaster {
         if let Some(extra) = logged_extra.as_object_mut() {
             extra.remove("accessKey");
         }
-        log::info!("[Bilibili] send_cmd: command={}, aid={}, cid={}, extra={}", command, aid, cid, logged_extra);
+        log::info!(
+            "[Bilibili] send_cmd: command={}, aid={}, cid={}, extra={}",
+            command,
+            aid,
+            cid,
+            logged_extra
+        );
 
         // 构建表单参数。
         let mut params = vec![
@@ -163,7 +172,13 @@ impl BilibiliCaster {
             .as_ref()
             .map(|(endpoint, _)| endpoint.clone())
             .unwrap_or(endpoint);
-        let context = format!("[Bilibili] {}：command={}，设备={}，端点={}", command_name(command), command, self.device_buvid, endpoint);
+        let context = format!(
+            "[Bilibili] {}：command={}，设备={}，端点={}",
+            command_name(command),
+            command,
+            self.device_buvid,
+            endpoint
+        );
         let send = || async {
             bili_client()
                 .post(&endpoint)
@@ -183,21 +198,36 @@ impl BilibiliCaster {
 }
 
 // 读取控制响应，解析JSON并检查业务响应码
-async fn read_control_response(context: &str, command: u32, response: reqwest::Response) -> Result<(), CastError> {
+async fn read_control_response(
+    context: &str,
+    command: u32,
+    response: reqwest::Response,
+) -> Result<(), CastError> {
     let status = response.status();
-    let bytes = response.bytes().await
+    let bytes = response
+        .bytes()
+        .await
         .map_err(|error| control_failure(context, "读取响应", Some(status), error))?;
     let resp: Value = serde_json::from_slice(&bytes)
         .map_err(|error| control_failure(context, "解析JSON响应", Some(status), error))?;
-    let message = resp["message"].as_str()
+    let message = resp["message"]
+        .as_str()
         .or_else(|| resp["msg"].as_str())
         .unwrap_or("未提供说明");
 
-    log::info!("[Bilibili] send_cmd response: command={}, code={}, message={}", command, resp["code"], message);
+    log::info!(
+        "[Bilibili] send_cmd response: command={}, code={}, message={}",
+        command,
+        resp["code"],
+        message
+    );
     if resp["code"].as_i64() != Some(0) {
-        Err(control_failure(context, "接口业务响应", Some(status), format!(
-            "业务错误={}，说明={}", resp["code"], message
-        )))
+        Err(control_failure(
+            context,
+            "接口业务响应",
+            Some(status),
+            format!("业务错误={}，说明={}", resp["code"], message),
+        ))
     } else {
         Ok(())
     }
@@ -220,8 +250,15 @@ fn command_name(command: u32) -> &'static str {
 }
 
 /// 处理控制指令失败的情况，记录日志并返回 CastError
-fn control_failure(context: &str, stage: &str, status: Option<reqwest::StatusCode>, error: impl std::fmt::Display) -> CastError {
-    let http = status.map(|status| format!("，HTTP={}", status.as_u16())).unwrap_or_default();
+fn control_failure(
+    context: &str,
+    stage: &str,
+    status: Option<reqwest::StatusCode>,
+    error: impl std::fmt::Display,
+) -> CastError {
+    let http = status
+        .map(|status| format!("，HTTP={}", status.as_u16()))
+        .unwrap_or_default();
     let message = format!("{}失败：步骤={}{}，错误={}", context, stage, http, error);
     log::warn!("{}", message);
     CastError::Device(message)
@@ -243,24 +280,36 @@ impl Caster for BilibiliCaster {
         crate::cast::CasterKind::Bilibili
     }
 
-    
     /// 播放指定歌曲
     async fn play_song(&self, song: &SongRef) -> Result<(), CastError> {
         let (bvid, page) = parse_song_ref(&song.0);
         if !bvid.starts_with("BV") {
             return Err(CastError::Unsupported);
         }
-        log::info!("[Bilibili] play_song: song_ref={}, parsed bvid={}, page={}", song.0, bvid, page);
+        log::info!(
+            "[Bilibili] play_song: song_ref={}, parsed bvid={}, page={}",
+            song.0,
+            bvid,
+            page
+        );
 
         let aid = bv_to_aid(&bvid);
         log::debug!("[Bilibili] BV to AID: {} -> {}", bvid, aid);
 
         let (cid, duration) = self.page_info(&bvid, page).await.map_err(|error| {
-            let message = format!("[Bilibili] 获取曲目信息失败：BV={}，page={}，错误={}", bvid, page, error);
+            let message = format!(
+                "[Bilibili] 获取曲目信息失败：BV={}，page={}，错误={}",
+                bvid, page, error
+            );
             log::error!("{}", message);
             CastError::Device(message)
         })?;
-        log::info!("[Bilibili] get_page_info: page={} -> cid={}, duration={}", page, cid, duration);
+        log::info!(
+            "[Bilibili] get_page_info: page={} -> cid={}, duration={}",
+            page,
+            cid,
+            duration
+        );
 
         // 获取 quality 读锁并拿到枚举，然后转为 qn 数值
         let current_quality = self.quality.load(Ordering::Relaxed);
@@ -275,7 +324,13 @@ impl Caster for BilibiliCaster {
             "danmaku_switch": current_danmaku,
         });
 
-        log::info!("[Bilibili] sending play command: aid={}, cid={}, page={}, extra={}", aid, cid, page, extra);
+        log::info!(
+            "[Bilibili] sending play command: aid={}, cid={}, page={}, extra={}",
+            aid,
+            cid,
+            page,
+            extra
+        );
         if let Err(error) = self.send_cmd(1, Some(&session), Some(extra), 0).await {
             self.broadcast.clear_play(&session.id);
             return Err(error);
@@ -353,7 +408,13 @@ impl Caster for BilibiliCaster {
 
     // command=9：弹幕开关，与 main.py 的 cmd 9 一致。
     async fn set_danmaku(&self, on: bool) -> Result<(), CastError> {
-        self.send_cmd(9, None, Some(serde_json::json!({ "danmaku_switch": on })), 0).await?;
+        self.send_cmd(
+            9,
+            None,
+            Some(serde_json::json!({ "danmaku_switch": on })),
+            0,
+        )
+        .await?;
         self.danmaku.store(on, Ordering::Relaxed);
         Ok(())
     }
@@ -397,8 +458,18 @@ mod tests {
     async fn control_errors_preserve_stage_http_status_and_business_message() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         for (status, body, declared_length, expected) in [
-            (200, r#"{"code":-101,"message":"账号未登录"}"#, None, "步骤=接口业务响应，HTTP=200，错误=业务错误=-101，说明=账号未登录"),
-            (500, r#"{"code":-400,"msg":"参数错误"}"#, None, "步骤=接口业务响应，HTTP=500，错误=业务错误=-400，说明=参数错误"),
+            (
+                200,
+                r#"{"code":-101,"message":"账号未登录"}"#,
+                None,
+                "步骤=接口业务响应，HTTP=200，错误=业务错误=-101，说明=账号未登录",
+            ),
+            (
+                500,
+                r#"{"code":-400,"msg":"参数错误"}"#,
+                None,
+                "步骤=接口业务响应，HTTP=500，错误=业务错误=-400，说明=参数错误",
+            ),
             (502, "bad gateway", None, "步骤=解析JSON响应，HTTP=502"),
             (200, "{", Some(100), "步骤=读取响应，HTTP=200"),
         ] {
@@ -408,13 +479,26 @@ mod tests {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut request = [0; 4096];
                 stream.read(&mut request).await.unwrap();
-                let response = format!("HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", declared_length.unwrap_or(body.len()));
+                let response = format!(
+                    "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    declared_length.unwrap_or(body.len())
+                );
                 stream.write_all(response.as_bytes()).await.unwrap();
             });
-            let context = format!("[Bilibili] 播放歌曲：command=1，设备=test-device，端点={endpoint}");
-            let response = reqwest::Client::builder().no_proxy().build().unwrap()
-                .post(&endpoint).send().await.unwrap();
-            let error = read_control_response(&context, 1, response).await.unwrap_err().to_string();
+            let context =
+                format!("[Bilibili] 播放歌曲：command=1，设备=test-device，端点={endpoint}");
+            let response = reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .post(&endpoint)
+                .send()
+                .await
+                .unwrap();
+            let error = read_control_response(&context, 1, response)
+                .await
+                .unwrap_err()
+                .to_string();
             server.await.unwrap();
             assert!(error.contains(&context), "{error}");
             assert!(error.contains(expected), "{error}");

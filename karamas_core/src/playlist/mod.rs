@@ -10,5 +10,5 @@ mod sync;
 pub(crate) use commands::SwitchSongError;
 pub use http::{bypass_loopback_proxy, user_agent};
 pub use manager::PlaylistManager;
-pub(crate) use sync::RemoteSync;
 pub use parts::PartError;
+pub(crate) use sync::RemoteSync;

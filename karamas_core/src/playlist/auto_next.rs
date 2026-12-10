@@ -19,9 +19,13 @@ pub(crate) struct AutoNextSong {
 pub(crate) enum SwitchState {
     Idle,
     /// 请求进行中；`renext` 表示未确认时还能用最新歌单再请求一次。
-    Requesting { renext: bool },
+    Requesting {
+        renext: bool,
+    },
     /// 请求被拒，或旧版点歌台只回了 duplicated。
-    Unconfirmed { renext: bool },
+    Unconfirmed {
+        renext: bool,
+    },
 }
 
 impl AutoNextSong {
@@ -33,7 +37,9 @@ impl AutoNextSong {
 
     /// 可信的播放器结束事件也适用于不足六秒的曲目。
     pub(crate) fn observe_finished(&mut self) -> bool {
-        if self.fired { return false; }
+        if self.fired {
+            return false;
+        }
         self.fired = true;
         true
     }

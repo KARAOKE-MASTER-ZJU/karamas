@@ -109,12 +109,13 @@ pub async fn connect_dlna_device(
 
     let target_url = url::Url::parse(&loc_str)?;
     let host = target_url.host_str().ok_or("设备地址缺少主机名")?;
-    let target_ip = tokio::net::lookup_host((host, target_url.port_or_known_default().unwrap_or(80)))
-        .await?
-        .find(|address| address.is_ipv4())
-        .ok_or("设备地址未解析到 IPv4 地址")?
-        .ip()
-        .to_string();
+    let target_ip =
+        tokio::net::lookup_host((host, target_url.port_or_known_default().unwrap_or(80)))
+            .await?
+            .find(|address| address.is_ipv4())
+            .ok_or("设备地址未解析到 IPv4 地址")?
+            .ip()
+            .to_string();
 
     let (local_ip_addr, port, cache, shared_state) =
         crate::media::server::start(&target_ip, handle)?;
@@ -176,7 +177,10 @@ pub async fn connect_room(
         },
         remote_sync,
     );
-    ctx.tasks.lock().map_err(|_| "Lock error")?.push(sync_task.abort_handle());
+    ctx.tasks
+        .lock()
+        .map_err(|_| "Lock error")?
+        .push(sync_task.abort_handle());
     start_monitor(&ctx)?;
 
     let mut guard = ENGINE_STATE.write().map_err(|_| "Lock error")?;
@@ -201,7 +205,11 @@ pub async fn start_bilibili_engine_core(
 
     reset_engine();
 
-    let caster = Arc::new(cast::bilibili::BilibiliCaster::new(session, device_buvid, sender_buvid));
+    let caster = Arc::new(cast::bilibili::BilibiliCaster::new(
+        session,
+        device_buvid,
+        sender_buvid,
+    ));
     caster.initialize_quality(initial_quality);
     caster.start_broadcast();
     let cache = Arc::new(Mutex::new(std::collections::HashMap::new()));

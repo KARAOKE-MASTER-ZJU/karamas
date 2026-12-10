@@ -159,7 +159,8 @@ impl SongCache {
     }
     /// 使指定编号及之前的响应流失效。
     pub fn retire_streams(&self, cutoff: u64) {
-        self.stream_epoch.send_modify(|epoch| *epoch = (*epoch).max(cutoff));
+        self.stream_epoch
+            .send_modify(|epoch| *epoch = (*epoch).max(cutoff));
     }
     /// 注册响应流，并返回编号和失效通知订阅。
     pub fn stream_epoch(&self) -> (u64, watch::Receiver<u64>) {
@@ -176,16 +177,24 @@ impl SongCache {
     }
 
     /// 将媒体读取范围转换为去重后的预取块列表。
-    pub(crate) fn warmup_blocks(&self, parts: Vec<crate::media::mp4::indexed::ReadPart>) -> Vec<(usize, Range<u64>)> {
+    pub(crate) fn warmup_blocks(
+        &self,
+        parts: Vec<crate::media::mp4::indexed::ReadPart>,
+    ) -> Vec<(usize, Range<u64>)> {
         let mut seen = std::collections::HashSet::new();
         let mut reads = Vec::new();
         for part in parts {
             if let crate::media::mp4::indexed::ReadPart::Source { source, range } = part {
-                if range.is_empty() { continue; }
+                if range.is_empty() {
+                    continue;
+                }
                 for block in range.start / self.block_bytes..=(range.end - 1) / self.block_bytes {
                     if seen.insert((source, block)) {
                         let start = block * self.block_bytes;
-                        reads.push((source, start..(start + self.block_bytes).min(self.sources[source].len)));
+                        reads.push((
+                            source,
+                            start..(start + self.block_bytes).min(self.sources[source].len),
+                        ));
                     }
                 }
             }

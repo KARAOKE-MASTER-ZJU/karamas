@@ -67,7 +67,9 @@ pub(crate) async fn resolve(client: &reqwest::Client, value: &str) -> io::Result
             referer,
         }));
     }
-    if prefix.get(4..8) == Some(b"ftyp") { return Ok(Source::Mp4(url)); }
+    if prefix.get(4..8) == Some(b"ftyp") {
+        return Ok(Source::Mp4(url));
+    }
     Ok(Source::Native(url))
 }
 

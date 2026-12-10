@@ -38,25 +38,33 @@ fn captured() -> String {
 
 async fn serve_description(body: String, status: u16) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/description.xml?token=secret", listener.local_addr().unwrap());
+    let url = format!(
+        "http://{}/description.xml?token=secret",
+        listener.local_addr().unwrap()
+    );
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut request = [0; 4096];
         stream.read(&mut request).await.unwrap();
-        let response = format!("HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        let response = format!(
+            "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
         stream.write_all(response.as_bytes()).await.unwrap();
     });
     (url, server)
 }
 
 async fn device(kind: &str) -> Device {
-    let xml = format!(r#"<root><device>
+    let xml = format!(
+        r#"<root><device>
 <deviceType>urn:schemas-upnp-org:device:{kind}:1</deviceType>
 <friendlyName>Test renderer</friendlyName><serviceList><service>
 <serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>
 <serviceId>urn:upnp-org:serviceId:AVTransport</serviceId>
 <SCPDURL>/service.xml</SCPDURL><controlURL>/control</controlURL>
-<eventSubURL>/events</eventSubURL></service></serviceList></device></root>"#);
+<eventSubURL>/events</eventSubURL></service></serviceList></device></root>"#
+    );
     let (url, server) = serve_description(xml, 200).await;
     let device = Device::from_url(url.parse().unwrap()).await.unwrap();
     server.await.unwrap();
@@ -144,7 +152,10 @@ async fn direct_connection_timeout_has_a_terminal_diagnostic() {
         let (_stream, _) = listener.accept().await.unwrap();
         tokio::time::sleep(Duration::from_secs(10)).await;
     });
-    let error = DlnaController::new().get_device_from_url(&url).await.unwrap_err();
+    let error = DlnaController::new()
+        .get_device_from_url(&url)
+        .await
+        .unwrap_err();
     server.abort();
     assert!(error.to_string().contains("超时"));
     let logs = captured();
@@ -154,5 +165,10 @@ async fn direct_connection_timeout_has_a_terminal_diagnostic() {
 
 #[test]
 fn description_endpoint_keeps_host_port_path_but_removes_credentials() {
-    assert_eq!(discovery_endpoint("http://user:password@192.168.1.2:9958/description.xml?token=secret#fragment"), "http://192.168.1.2:9958/description.xml");
+    assert_eq!(
+        discovery_endpoint(
+            "http://user:password@192.168.1.2:9958/description.xml?token=secret#fragment"
+        ),
+        "http://192.168.1.2:9958/description.xml"
+    );
 }
