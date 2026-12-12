@@ -22,7 +22,7 @@ _投屏页预览_
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/KARAOKE-MASTER-ZJU/karamas/releases/latest)，选择对应系统和处理器的安装包。
+前往 [GitHub Releases](https://github.com/KARAOKE-MASTER-ZJU/karamas/releases/latest)，选择对应系统和处理器的安装包。国内下载较慢时，可使用 [CNB 镜像](https://cnb.cool/KARAOKE-MASTER-ZJU/karamas/-/releases/latest)。
 
 | 平台               | 安装包 | 如何选择                                                                                     |
 | ------------------ | ------ | -------------------------------------------------------------------------------------------- |

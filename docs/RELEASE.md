@@ -65,6 +65,14 @@ pnpm tauri signer generate -w ~/.tauri/karamas.key
 
 普通开发和本地构建无需发布密钥。
 
+## CNB 下载镜像
+
+在 CNB 公开仓库的 `main` 分支提交一个 README 完成初始化。创建具有 `repo-release:rw` 权限的访问令牌，存入 GitHub 仓库的 Actions Secret `CNB_RELEASE_TOKEN`。
+
+GitHub Release 发布后，`cnb` 任务会同步到 `KARAOKE-MASTER-ZJU/karamas`。如需更换镜像仓库，设置 Actions 变量 `CNB_RELEASE_REPO` 并修改下方两份配置中的 CNB 地址。
+
+同步失败时，客户端可能仍会读到旧版清单。请在 GitHub Actions 打开本次发布记录，点击 `Re-run failed jobs` 重试。若已发布新的正式版，请勿重跑旧正式版，否则 CNB 的 Latest 会指回旧版。
+
 ## 更新源测试
 
 更新地址通过 `plugins.updater.endpoints` 配置，默认配置文件位于：

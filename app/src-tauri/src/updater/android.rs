@@ -76,15 +76,33 @@ pub async fn check<R: Runtime>(
             .ok_or_else(|| failure("未找到更新地址配置"))?,
     )
     .map_err(failure)?;
-    let endpoint = config
-        .endpoints
-        .first()
-        .ok_or_else(|| failure("未找到更新地址配置"))?;
-    config.validate_url(endpoint)?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(failure)?;
+    let installed = crate::platform::android_update_version(app).await?;
+    let current = &app.package_info().version;
+    let mut last_error = None;
+    for endpoint in &config.endpoints {
+        match check_endpoint(&client, &config, endpoint, current, installed).await {
+            Ok(result) => return Ok(result),
+            Err(error) => {
+                log::warn!("检查更新源 {endpoint} 失败：{error}");
+                last_error = Some(error);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| failure("未找到更新地址配置")))
+}
+
+async fn check_endpoint(
+    client: &reqwest::Client,
+    config: &UpdateConfig,
+    endpoint: &url::Url,
+    current: &semver::Version,
+    installed: u64,
+) -> CommandResult<Option<(UpdateInfo, PendingUpdate)>> {
+    config.validate_url(endpoint)?;
     let mut manifest: Manifest = client
         .get(endpoint.clone())
         .send()
@@ -95,9 +113,8 @@ pub async fn check<R: Runtime>(
         .json()
         .await
         .map_err(failure)?;
-    let installed = crate::platform::android_update_version(app).await?;
     // beta 与正式版可能共用 versionCode，由 SemVer 判断是否有新版。
-    if manifest.version <= app.package_info().version || manifest.version_code < installed {
+    if manifest.version <= *current || manifest.version_code < installed {
         return Ok(None);
     }
     let artifact = manifest

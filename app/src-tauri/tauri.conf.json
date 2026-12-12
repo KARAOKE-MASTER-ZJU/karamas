@@ -27,6 +27,7 @@
     "updater": {
       "pubkey": "",
       "endpoints": [
+        "https://cnb.cool/KARAOKE-MASTER-ZJU/karamas/-/releases/latest/download/latest.json",
         "https://github.com/KARAOKE-MASTER-ZJU/karamas/releases/latest/download/latest.json"
       ],
       "windows": { "installMode": "passive" }

@@ -8,6 +8,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
+        "https://cnb.cool/KARAOKE-MASTER-ZJU/karamas/-/releases/latest/download/android-update.json",
         "https://github.com/KARAOKE-MASTER-ZJU/karamas/releases/latest/download/android-update.json"
       ]
     }
