@@ -1,3 +1,4 @@
+use crate::config::{PLAYLIST_CONNECT_TIMEOUT, PLAYLIST_POOL_IDLE_TIMEOUT, PLAYLIST_TIMEOUT};
 use crate::playlist::{auto_next::SwitchState, progress_gate::ProgressGate};
 use log::{info, trace};
 use reqwest::Client;
@@ -77,11 +78,14 @@ pub struct PlaylistManager {
 impl PlaylistManager {
     /// 创建指定房间的歌单管理器。
     pub fn new(url: &str, room_id: String) -> Self {
-        // 在初始化时构建一次 Client
         let client = super::bypass_loopback_proxy(Client::builder(), url)
             .user_agent(super::user_agent())
             .tls_backend_rustls()
-            .timeout(crate::config::API_TIMEOUT)
+            // HTTP/2 超时可能只取消当前流，重试时仍会复用失效的连接。
+            .http1_only()
+            .connect_timeout(PLAYLIST_CONNECT_TIMEOUT)
+            .timeout(PLAYLIST_TIMEOUT)
+            .pool_idle_timeout(PLAYLIST_POOL_IDLE_TIMEOUT)
             .build()
             .expect("构建 HTTP 客户端失败");
         Self {
