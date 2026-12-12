@@ -31,8 +31,47 @@ env:
 # 存下的几 GB 只会把 main 上 CI 的缓存挤出 10 GB 的仓库上限。
 
 jobs:
+  # 缺少当前版本的更新日志时，在开始构建前失败。
+  changelog:
+    name: 检查更新日志
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: 检出版本 tag
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: 读取当前版本的更新日志
+        run: |
+          python3 <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          version = os.environ["RELEASE_TAG"].removeprefix("v")
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          sections = re.split(r"^## ", changelog, flags=re.MULTILINE)
+          entries = [section.partition("\n") for section in sections[1:]]
+          bodies = [body.strip() for title, _, body in entries
+                    if re.fullmatch(r"\[" + re.escape(version) + r"\](?: - .+)?", title.strip())]
+          if len(bodies) != 1 or not bodies[0]:
+              raise SystemExit(f"CHANGELOG.md 必须包含唯一且非空的 [{version}] 版本记录")
+          Path(os.environ["RUNNER_TEMP"], "release-notes.md").write_text(bodies[0] + "\n", encoding="utf-8")
+          PY
+
+      - name: 上传更新日志
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes.md
+          if-no-files-found: error
+          retention-days: 14
+
   test:
     name: Rust 单元测试（${{ matrix.os }}）
+    needs: changelog
     strategy:
       fail-fast: false
       matrix:
@@ -74,6 +113,7 @@ jobs:
 
   desktop:
     name: 桌面发布包（${{ matrix.name }}）
+    needs: changelog
     permissions:
       contents: write
     strategy:
@@ -253,6 +293,7 @@ jobs:
 
   android:
     name: Android 发布包（${{ matrix.abi }}）
+    needs: changelog
     permissions:
       contents: write
     strategy:
@@ -486,29 +527,17 @@ jobs:
           ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
 
-      - name: 读取当前版本的更新日志
-        run: |
-          python3 <<'PY'
-          import os
-          import re
-          from pathlib import Path
-
-          version = os.environ["RELEASE_TAG"].removeprefix("v")
-          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
-          sections = re.split(r"^## ", changelog, flags=re.MULTILINE)
-          entries = [section.partition("\n") for section in sections[1:]]
-          bodies = [body.strip() for title, _, body in entries
-                    if re.fullmatch(r"\[" + re.escape(version) + r"\](?: - .+)?", title.strip())]
-          if len(bodies) != 1 or not bodies[0]:
-              raise SystemExit(f"CHANGELOG.md 必须包含唯一且非空的 [{version}] 版本记录")
-          Path(os.environ["RUNNER_TEMP"], "release-notes.md").write_text(bodies[0] + "\n", encoding="utf-8")
-          PY
-
       - name: 安装 Node.js
         uses: actions/setup-node@v7
         with:
           node-version: "24"
           package-manager-cache: false
+
+      - name: 下载更新日志
+        uses: actions/download-artifact@v8
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}
 
       - name: 汇总 Android 更新信息
         uses: actions/download-artifact@v8
