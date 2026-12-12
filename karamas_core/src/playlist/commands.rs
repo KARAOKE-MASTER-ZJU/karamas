@@ -214,10 +214,9 @@ impl PlaylistManager {
                 status
             )));
         }
-        let resp_json: serde_json::Value = resp
-            .json()
+        let resp_json = Self::read_response_json(resp)
             .await
-            .map_err(|e| SwitchSongError::Retryable(format!("解析JSON失败: {}", e)))?;
+            .map_err(SwitchSongError::Retryable)?;
 
         // 重复请求时，新版点歌台重放首次结果，以 success 为准；首次仍在处理时稍后再试。
         // 旧版点歌台只回 duplicated，无法区分首次是否生效，按未确认处理。

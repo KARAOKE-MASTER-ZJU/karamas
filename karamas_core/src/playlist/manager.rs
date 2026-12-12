@@ -105,6 +105,19 @@ impl PlaylistManager {
         }
     }
 
+    /// 读取歌单或切歌响应。收到响应头后，读取响应体仍可能超时。
+    pub(super) async fn read_response_json(
+        resp: reqwest::Response,
+    ) -> Result<serde_json::Value, String> {
+        resp.json().await.map_err(|e| {
+            if e.is_timeout() {
+                format!("读取响应超时: {e}")
+            } else {
+                format!("解析JSON失败: {e}")
+            }
+        })
+    }
+
     // 适配新的返回结构：
     // {
     //   changed: boolean,
@@ -138,10 +151,7 @@ impl PlaylistManager {
             return Err(format!("请求失败，状态码: {}", resp.status()));
         }
 
-        let resp_json: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("解析JSON失败: {}", e))?;
+        let resp_json = Self::read_response_json(resp).await?;
         let changed: bool = resp_json["changed"].as_bool().unwrap_or(false);
 
         if !changed {
