@@ -115,7 +115,7 @@ async function exportLogs(action: "save" | "share", event: MouseEvent) {
         ><button
           class="icon-button toolbar-icon"
           aria-label="保存日志"
-          :disabled="loading || exporting || !retained"
+          :disabled="loading || exporting"
           @click="exportLogs('save', $event)"
         >
           <Download :size="18" aria-hidden="true" /></button
@@ -123,7 +123,7 @@ async function exportLogs(action: "save" | "share", event: MouseEvent) {
           v-if="shareSupported"
           class="icon-button toolbar-icon"
           aria-label="分享日志"
-          :disabled="loading || exporting || !retained"
+          :disabled="loading || exporting"
           @click="exportLogs('share', $event)"
         >
           <Share2 :size="18" aria-hidden="true" /></button

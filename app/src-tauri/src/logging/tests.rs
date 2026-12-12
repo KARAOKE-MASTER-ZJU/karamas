@@ -119,3 +119,71 @@ fn panic_record_is_appended_before_process_exit() {
     assert!(text.contains("std::panicking"));
     assert!(String::from_utf8_lossy(&output.stderr).contains("previous-hook-called"));
 }
+
+#[test]
+fn export_orders_numbered_archives_before_current_even_after_clearing_the_view() {
+    let directory = LogDirectory::new();
+    for (name, text) in [
+        ("ktv-casting_rCURRENT.log", "最新记录\n"),
+        ("ktv-casting_r10.log", "上次启动\n"),
+        ("ktv-casting_r2.log", "最早记录\n"),
+        ("ktv-casting_rbackup.log", "其他文件\n"),
+    ] {
+        std::fs::write(directory.0.join(name), text).unwrap();
+    }
+    let buffer = LogBuffer::default();
+    buffer.write(LogLevel::Info, "app".into(), "最新记录".into());
+    buffer.clear();
+    let text = super::export::export_text(Some(&directory.0), &buffer).unwrap();
+    assert_eq!(text, "最早记录\n上次启动\n最新记录\n");
+}
+
+#[test]
+fn export_keeps_complete_utf8_lines_across_the_history_limit() {
+    let directory = LogDirectory::new();
+    let current = "当前记录\n";
+    let archive_end = "上一场的最后一首\n";
+    // 让 5 MiB 的边界落在「旧」的第二个字节。
+    let padding = 5 * 1024 * 1024 - current.len() - archive_end.len() - "旧".len();
+    let archive = format!("旧{}\n{archive_end}", "a".repeat(padding));
+    std::fs::write(directory.0.join("ktv-casting_r00003.log"), archive).unwrap();
+    std::fs::write(directory.0.join("ktv-casting_rCURRENT.log"), current).unwrap();
+
+    let text = super::export::export_text(Some(&directory.0), &LogBuffer::default()).unwrap();
+    let (notice, records) = text.split_once('\n').unwrap();
+    assert!(notice.contains("已截断"));
+    assert_eq!(records, format!("{archive_end}{current}"));
+}
+
+#[test]
+fn export_appends_recent_panic_lines_after_regular_logs() {
+    let directory = LogDirectory::new();
+    std::fs::write(directory.0.join("ktv-casting_rCURRENT.log"), "运行日志\n").unwrap();
+    let panic_file = directory.0.join("panics.log");
+    std::fs::write(&panic_file, "").unwrap();
+    let buffer = LogBuffer::default();
+    assert_eq!(
+        super::export::export_text(Some(&directory.0), &buffer).unwrap(),
+        "运行日志\n"
+    );
+
+    std::fs::write(panic_file, format!("{}\n最近的崩溃\n", "旧".repeat(90_000))).unwrap();
+    let text = super::export::export_text(Some(&directory.0), &buffer).unwrap();
+    let (logs, panics) = text.split_once("=== panics.log ===\n").unwrap();
+    assert_eq!(logs, "运行日志\n");
+    assert!(panics.contains("已截断"));
+    assert!(panics.ends_with("\n最近的崩溃\n"));
+    assert!(!panics.contains(['旧', '\u{fffd}']));
+}
+
+#[test]
+fn export_uses_memory_when_files_are_unavailable_and_reports_empty_logs() {
+    let directory = LogDirectory::new();
+    let buffer = LogBuffer::default();
+    assert!(super::export::export_text(Some(&directory.0), &buffer).is_err());
+    buffer.write(LogLevel::Debug, "casting".into(), "第一条记录".into());
+    for path in [None, Some(directory.0.as_path())] {
+        let text = super::export::export_text(path, &buffer).unwrap();
+        assert!(text.ends_with("[debug] [casting] 第一条记录"));
+    }
+}

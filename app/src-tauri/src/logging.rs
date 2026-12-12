@@ -16,6 +16,9 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 /// 通知查看页面重新读取日志，记录本身保存在 Rust。
 pub const LOG_EVENT: &str = "casting://logs-changed";
 
+/// 仅在文件日志初始化成功时注册，导出时据此选择日志来源。
+struct LogDirectory(std::path::PathBuf);
+
 struct AppLogger<R: Runtime> {
     app: AppHandle<R>,
     buffer: Arc<LogBuffer>,
@@ -66,12 +69,17 @@ impl<R: Runtime> Log for AppLogger<R> {
 pub fn initialize<R: Runtime>(app: AppHandle<R>) -> Result<(), log::SetLoggerError> {
     let buffer = Arc::new(LogBuffer::default());
     let directory = app.path().app_log_dir();
-    let panic_path = directory.as_ref().ok().map(|path| path.join("panics.log"));
+    let panic_path = directory
+        .as_ref()
+        .ok()
+        .map(|path| path.join(files::PANIC_FILE));
     let file_output = directory
         .map_err(|error| error.to_string())
         .and_then(|directory| {
-            files::open(&directory, files::MAX_FILE_SIZE, files::MAX_ARCHIVED_FILES)
-                .map_err(|error| error.to_string())
+            let writer = files::open(&directory, files::MAX_FILE_SIZE, files::MAX_ARCHIVED_FILES)
+                .map_err(|error| error.to_string())?;
+            app.manage(LogDirectory(directory));
+            Ok(writer)
         });
     let (files, file_error) = match file_output {
         Ok(files) => (Some(files), None),

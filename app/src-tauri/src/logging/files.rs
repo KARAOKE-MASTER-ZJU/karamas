@@ -9,6 +9,8 @@ use std::{
     time::Duration,
 };
 
+pub(super) const LOG_BASENAME: &str = "ktv-casting";
+pub(super) const PANIC_FILE: &str = "panics.log";
 pub(super) const MAX_FILE_SIZE: u64 = 10 * 1024 * 1024;
 pub(super) const MAX_ARCHIVED_FILES: usize = 4;
 
@@ -21,7 +23,7 @@ pub(super) fn open(
     FileLogWriter::builder(
         FileSpec::default()
             .directory(directory)
-            .basename("ktv-casting")
+            .basename(LOG_BASENAME)
             .suppress_timestamp(),
     )
     .append()
