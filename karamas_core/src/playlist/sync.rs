@@ -6,8 +6,9 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::{env, future::Future, pin::Pin, time::Duration};
 use tokio::sync::{mpsc, watch};
+use tokio::time::{self, Instant};
 use tokio_tungstenite::{
-    connect_async,
+    MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{
         Message,
         client::IntoClientRequest,
@@ -18,6 +19,26 @@ use url::Url;
 
 const PLAYLIST_RETRIES: usize = 3;
 const PLAYLIST_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+
+const OFFLINE_SYNC_INTERVAL: Duration = Duration::from_secs(5);
+const PERIODIC_FAILURE_THRESHOLD: u32 = 3;
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const WS_RECONNECT_DELAY: Duration = Duration::from_secs(3);
+const WS_PING_INTERVAL: Duration = Duration::from_secs(20);
+const WS_PONG_TIMEOUT: Duration = Duration::from_secs(10);
+
+type RoomSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+#[derive(Default)]
+pub(super) struct SyncError {
+    periodic_failures: u32,
+    pub(super) message: Option<String>,
+}
+
+enum SyncTrigger {
+    Event { report_error: bool },
+    Periodic,
+}
 
 /// 遥控接入点：注册帧随连接发送，命令读入后交给引擎，状态帧写回连接。
 pub struct RemoteSync {
@@ -66,14 +87,39 @@ impl PlaylistManager {
         F: FnOnce(String) -> Fut,
         Fut: Future<Output = ()>,
     {
+        self.sync_playlist_from(f_on_update, SyncTrigger::Event { report_error })
+            .await
+    }
+
+    async fn sync_playlist_from<F, Fut>(
+        &self,
+        f_on_update: F,
+        trigger: SyncTrigger,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: Future<Output = ()>,
+    {
         // 手动刷新与后台同步串行，共用同一份已处理歌曲记录。
         let mut last_handled_song = self.last_handled_song.lock().await;
         let mut retries = 0;
         let song = loop {
             match self.fetch_playlist().await {
                 Ok(song) => {
-                    *self.sync_error.lock().await = None;
+                    *self.sync_error.lock().await = SyncError::default();
                     break song;
+                }
+                // 定时请求留到下个周期再试，避免持锁重试挡住新的 UPDATE。
+                Err(error) if matches!(trigger, SyncTrigger::Periodic) => {
+                    let mut state = self.sync_error.lock().await;
+                    state.periodic_failures = state.periodic_failures.saturating_add(1);
+                    if state.periodic_failures >= PERIODIC_FAILURE_THRESHOLD {
+                        state.message = Some(format!(
+                            "定时同步歌单连续失败 {} 次，请检查网络或稍后重连。详情：{error}",
+                            state.periodic_failures
+                        ));
+                    }
+                    return Err(error);
                 }
                 Err(error) if retries < PLAYLIST_RETRIES => {
                     retries += 1;
@@ -84,8 +130,8 @@ impl PlaylistManager {
                     let message = format!(
                         "拉取歌单失败，重试 {PLAYLIST_RETRIES} 次后仍未成功，请检查网络或稍后重连。详情：{error}"
                     );
-                    if report_error {
-                        *self.sync_error.lock().await = Some(message.clone());
+                    if matches!(trigger, SyncTrigger::Event { report_error: true }) {
+                        self.sync_error.lock().await.message = Some(message.clone());
                     }
                     return Err(message);
                 }
@@ -145,210 +191,219 @@ impl PlaylistManager {
         Ok(())
     }
 
-    /// 通过 WebSocket 通知和心跳同步歌单，断线后自动重连。
+    /// 同一任务同时驱动 WS 和歌单同步。退出房间时，取消这个任务即可停止两者。
     fn start_ws_update<F>(
         &self,
         runtime: &tokio::runtime::Handle,
-        mut f_on_update: F,
+        f_on_update: F,
         remote: Option<RemoteSync>,
     ) -> tokio::task::JoinHandle<()>
     where
         F: Fn(String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + 'static,
     {
-        let self_clone = self.clone();
+        let manager = self.clone();
         runtime.spawn(async move {
-            /*
-               这是维护WebSocket连接的循环
-               负责连接、重连
-            */
-            let interval_secs = env::var("KEEP_ALIVE_INTERVAL")
-                .ok()
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(30);
-            info!("心跳间隔: {} 秒", interval_secs);
-            let sync_requested = self_clone.sync_wakeup.clone();
-            // 歌单与起播仍串行处理，耗时操作不挡住同一连接上的遥控消息。
-            let playlist_sync = async {
-                loop {
-                    sync_requested.notified().await;
-                    if let Err(error) = self_clone.sync_playlist(&mut f_on_update, true).await {
-                        error!("同步歌单失败: {}", error);
-                    }
-                }
-            };
-            tokio::pin!(playlist_sync);
-            // 遥控通道跨重连复用；注册帧每次连接后重发。
-            let (mut connection, command_tx, mut playback_rx, mut enabled_rx) = match remote {
-                Some(remote) => (
-                    Some(RemoteConnection::new(remote.registration, remote.control)),
-                    Some(remote.commands),
-                    Some(remote.playback),
-                    Some(remote.enabled),
-                ),
-                None => (None, None, None, None),
-            };
-            loop {
-                if let Some(connection) = &connection {
-                    connection.control.status.send_replace(RemoteStatus::Disconnected);
-                }
-                // 构造 WS URL （将 http(s) -> ws(s)）
-                let nickname = env::var("KTV_NICKNAME").unwrap_or_default();
-                let mut ws_url = format!(
-                    "{}/api/ws?roomId={}&nickname={}",
-                    self_clone.url.trim_end_matches('/'),
-                    self_clone.room_id,
-                    urlencoding::encode(&nickname)
-                );
-                if let Ok(mut parsed) = Url::parse(&ws_url) {
-                    let _ = match parsed.scheme() {
-                        "https" => parsed.set_scheme("wss"),
-                        "http" => parsed.set_scheme("ws"),
-                        _ => Ok(()),
-                    };
-                    ws_url = parsed.to_string();
-                }
-
-                info!("WebSocket Connecting: {}", ws_url);
-
-                let connected = match ws_url.as_str().into_client_request() {
-                    Ok(mut request) => {
-                        request.headers_mut().insert(
-                            USER_AGENT,
-                            HeaderValue::from_static(super::user_agent()),
-                        );
-                        connect_async(request).await
-                    }
-                    Err(error) => Err(error),
-                };
-                let (ws_stream, _) = match connected {
-                    Ok(val) => val,
-                    Err(e) => {
-                        error!("连接 WebSocket 失败: {}", e);
-                        // 避免紧密重连循环，等待后重试
-                        tokio::time::sleep(Duration::from_secs(3)).await;
-                        continue;
-                    }
-                };
-
-                info!("WebSocket connected for room {}", self_clone.room_id);
-
-                sync_requested.notify_one();
-                let (mut write, mut read) = ws_stream.split();
-
-                if let Some(connection) = &mut connection {
-                    connection.phase = RemotePhase::Disabled;
-                    connection.control.status.send_replace(RemoteStatus::Disabled);
-                    if let Some(frame) = connection.update() {
-                        if let Err(error) = write.send(Message::Text(frame.into())).await {
-                            warn!("发送遥控注册失败: {}，准备重连", error);
-                            continue;
-                        }
-                    }
-                }
-
-                // 引入心跳计时器
-                let mut heartbeat = tokio::time::interval(Duration::from_secs(interval_secs));
-                // 设置为延迟触发模式，避免不必要的积压和短间隔
-                heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                // 立即触发第一次心跳
-                heartbeat.tick().await;
-
-                loop {
-                    tokio::select! {
-                        _ = &mut playlist_sync => break,
-                        changed = remote_enabled_changed(&mut enabled_rx) => {
-                            if !changed { break; }
-                            if let Some(connection) = &mut connection {
-                                if let Some(frame) = connection.update() {
-                                    if let Err(error) = write.send(Message::Text(frame.into())).await {
-                                        warn!("更新网页遥控失败: {}", error);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        // 只发送当前已注册会话的最新快照。
-                        frame = next_remote_frame(&mut playback_rx) => {
-                            if let Some((session_id, frame)) = frame {
-                                if connection.as_ref().is_some_and(|connection| connection.control.accepts_session(&session_id)) {
-                                    if let Err(error) = write.send(Message::Text(frame.into())).await {
-                                        warn!("发送遥控状态失败: {}，准备重连", error);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-
-                        // 分支 A：定时发送心跳
-                        _ = heartbeat.tick() => {
-                            // 发送 WebSocket 协议层 Ping (维持 WS 长连接)
-                            if let Err(e) = write.send(Message::Ping(vec![].into())).await {
-                                warn!("发送 WS 心跳失败: {}, 准备重连", e);
-                                break;
-                            }
-
-                            sync_requested.notify_one();
-                        }
-
-                        // 分支 B：接收 WS 消息
-                        msg = read.next() => {
-                            let msg = match msg {
-                                Some(Ok(m)) => m,
-                                Some(Err(e)) => { error!("WS 读取错误: {}", e); break; },
-                                None => { info!("WS 连接关闭"); break; }
-                            };
-
-                            match msg {
-                                Message::Text(text) => {
-                                    let v = match serde_json::from_str::<serde_json::Value>(&text) {
-                                        Ok(v) => v,
-                                        Err(e) => { error!("解析 JSON 失败: {}", e); continue; },
-                                    };
-                                    let kind = v["type"].as_str().unwrap_or("");
-                                    if kind != "UPDATE" {
-                                        if let Some(connection) = &mut connection {
-                                            if let Some(frame) = connection.receive(&v) {
-                                                if let Err(error) = write.send(Message::Text(frame.into())).await {
-                                                    warn!("更新网页遥控失败: {}", error);
-                                                    break;
-                                                }
-                                            }
-                                            if kind == "remote:command"
-                                                && v["sessionId"].as_str().is_some_and(|id| connection.control.accepts_session(id))
-                                            {
-                                                if let Some(commands) = &command_tx {
-                                                    let _ = commands.send(v);
-                                                }
-                                            }
-                                        }
-                                        continue;
-                                    }
-                                    info!("收到 WS UPDATE 消息: {:?}", v);
-                                    let incoming_hash = v["hash"].as_str().unwrap_or("");
-                                    let current_hash = self_clone.hash.lock().await.clone().unwrap_or_default();
-                                    if incoming_hash == current_hash { continue; }
-
-                                    debug!("[WS UPDATE]: {} -> {}", current_hash, incoming_hash);
-                                    sync_requested.notify_one();
-                                }
-                                Message::Ping(p) => {
-                                    let _ = write.send(Message::Pong(p)).await;
-                                }
-                                Message::Close(_) => { info!("服务器关闭连接"); break; }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-
-                if let Some(connection) = &connection {
-                    connection.control.status.send_replace(RemoteStatus::Disconnected);
-                }
-                // 等待并重连
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                debug!("重连 WS...");
-            }
+            let (online_tx, online_rx) = watch::channel(false);
+            tokio::join!(
+                manager.playlist_sync_loop(f_on_update, online_rx),
+                manager.ws_loop(remote, online_tx),
+            );
         })
+    }
+
+    /// 进房先拉歌单。每次同步完成后再计时，避免慢请求结束后补跑积压的定时任务。
+    async fn playlist_sync_loop<F, Fut>(
+        &self,
+        mut f_on_update: F,
+        mut online: watch::Receiver<bool>,
+    ) where
+        F: FnMut(String) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        let online_interval = env::var("KEEP_ALIVE_INTERVAL")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&secs| secs > 0)
+            .map(Duration::from_secs)
+            .unwrap_or(Duration::from_secs(30));
+        let mut trigger = SyncTrigger::Event { report_error: true };
+        loop {
+            if let Err(e) = self.sync_playlist_from(&mut f_on_update, trigger).await {
+                warn!("同步歌单失败: {e}");
+            }
+
+            // 同步期间连接也可能变化，保留未读的变化供 changed() 立即唤醒。
+            let interval = if *online.borrow() {
+                online_interval
+            } else {
+                OFFLINE_SYNC_INTERVAL
+            };
+            trigger = tokio::select! {
+                _ = self.sync_wakeup.notified() => SyncTrigger::Event { report_error: true },
+                changed = online.changed() => {
+                    if changed.is_err() { return; }
+                    SyncTrigger::Event { report_error: true }
+                }
+                _ = time::sleep(interval) => SyncTrigger::Periodic,
+            };
+        }
+    }
+
+    async fn connect_ws(&self) -> Result<RoomSocket, String> {
+        let nickname = env::var("KTV_NICKNAME").unwrap_or_default();
+        let mut url = Url::parse(&format!(
+            "{}/api/ws?roomId={}&nickname={}",
+            self.url.trim_end_matches('/'),
+            self.room_id,
+            urlencoding::encode(&nickname)
+        ))
+        .map_err(|e| e.to_string())?;
+        match url.scheme() {
+            "https" => url.set_scheme("wss"),
+            "http" => url.set_scheme("ws"),
+            _ => Ok(()),
+        }
+        .map_err(|_| "无效的 WebSocket 地址")?;
+        info!("WebSocket Connecting: {url}");
+        let mut request = url
+            .as_str()
+            .into_client_request()
+            .map_err(|e| e.to_string())?;
+        request
+            .headers_mut()
+            .insert(USER_AGENT, HeaderValue::from_static(super::user_agent()));
+        let (socket, _) = time::timeout(WS_CONNECT_TIMEOUT, connect_async(request))
+            .await
+            .map_err(|_| "WebSocket 建连超时")?
+            .map_err(|e| e.to_string())?;
+        Ok(socket)
+    }
+
+    async fn ws_loop(&self, mut remote: Option<RemoteSync>, online: watch::Sender<bool>) {
+        loop {
+            match self.connect_ws().await {
+                Ok(socket) => {
+                    info!("WebSocket connected for room {}", self.room_id);
+                    online.send_replace(true);
+                    self.ws_session(socket, remote.as_mut()).await;
+                    if let Some(remote) = &remote {
+                        remote
+                            .control
+                            .status
+                            .send_replace(RemoteStatus::Disconnected);
+                    }
+                    online.send_replace(false);
+                }
+                Err(error) => error!("连接 WebSocket 失败: {error}"),
+            }
+            time::sleep(WS_RECONNECT_DELAY).await;
+            debug!("重连 WS...");
+        }
+    }
+
+    async fn ws_session(&self, mut socket: RoomSocket, remote: Option<&mut RemoteSync>) {
+        // 跨连接保留遥控通道，每次建连重新注册。
+        let (mut connection, command_tx, mut playback_rx, mut enabled_rx) = match remote {
+            Some(remote) => (
+                Some(RemoteConnection::new(
+                    remote.registration.clone(),
+                    remote.control.clone(),
+                )),
+                Some(&remote.commands),
+                Some(&mut remote.playback),
+                Some(&mut remote.enabled),
+            ),
+            None => (None, None, None, None),
+        };
+        let mut outgoing = connection.as_mut().and_then(|connection| {
+            connection
+                .control
+                .status
+                .send_replace(RemoteStatus::Disabled);
+            connection.update().map(|frame| Message::Text(frame.into()))
+        });
+        let mut heartbeat = time::interval_at(Instant::now() + WS_PING_INTERVAL, WS_PING_INTERVAL);
+        heartbeat.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+        let mut pong_deadline = None;
+
+        loop {
+            if let Some(frame) = outgoing.take() {
+                // 写入也可能卡住，不能让遥控上报或 Ping 写入拖过已在等待的心跳期限。
+                let deadline = pong_deadline.unwrap_or_else(|| Instant::now() + WS_PONG_TIMEOUT);
+                match time::timeout_at(deadline, socket.send(frame)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        warn!("WS 发送失败: {e}");
+                        break;
+                    }
+                    Err(_) => {
+                        warn!("WS 发送超时，准备重连");
+                        break;
+                    }
+                }
+            }
+            tokio::select! {
+                _ = pong_timeout(pong_deadline) => {
+                    warn!("WS 心跳超时，准备重连");
+                    break;
+                }
+                _ = heartbeat.tick(), if pong_deadline.is_none() => {
+                    pong_deadline = Some(Instant::now() + WS_PONG_TIMEOUT);
+                    outgoing = Some(Message::Ping(Default::default()));
+                }
+                changed = remote_enabled_changed(enabled_rx.as_deref_mut()) => {
+                    if !changed { break; }
+                    if let Some(frame) = connection.as_mut().and_then(RemoteConnection::update) {
+                        outgoing = Some(Message::Text(frame.into()));
+                    }
+                }
+                frame = next_remote_frame(playback_rx.as_deref_mut()) => {
+                    if let Some((session_id, frame)) = frame
+                        && connection.as_ref().is_some_and(|c| c.control.accepts_session(&session_id))
+                    {
+                        outgoing = Some(Message::Text(frame.into()));
+                    }
+                }
+                msg = socket.next() => {
+                    let msg = match msg {
+                        Some(Ok(m)) => m,
+                        Some(Err(e)) => { error!("WS 读取错误: {e}"); break; },
+                        None => { info!("WS 连接关闭"); break; }
+                    };
+                    // Pong、歌单通知和遥控消息都能证明服务端仍在响应。
+                    pong_deadline = None;
+                    match msg {
+                        Message::Text(text) => {
+                            let v = match serde_json::from_str::<Value>(&text) {
+                                Ok(v) => v,
+                                Err(e) => { error!("解析 JSON 失败: {e}"); continue; },
+                            };
+                            let kind = v["type"].as_str().unwrap_or("");
+                            if kind == "UPDATE" {
+                                info!("收到 WS UPDATE 消息: {v:?}");
+                                let incoming_hash = v["hash"].as_str().unwrap_or("");
+                                if self.hash.lock().await.as_deref().unwrap_or("") != incoming_hash {
+                                    self.sync_wakeup.notify_one();
+                                }
+                            } else if let Some(connection) = &mut connection {
+                                if let Some(frame) = connection.receive(&v) {
+                                    outgoing = Some(Message::Text(frame.into()));
+                                }
+                                if kind == "remote:command"
+                                    && let Some(commands) = command_tx
+                                    && v["sessionId"].as_str().is_some_and(|id| connection.control.accepts_session(id))
+                                {
+                                    let _ = commands.send(v);
+                                }
+                            }
+                        }
+                        Message::Ping(p) => outgoing = Some(Message::Pong(p)),
+                        Message::Close(_) => { info!("服务器关闭连接"); break; }
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
 
     /// 启动定时轮询歌单的后台任务。
@@ -376,8 +431,15 @@ impl PlaylistManager {
     }
 }
 
+async fn pong_timeout(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// 等待遥控变化；没有接入遥控时不参与 select。
-async fn remote_enabled_changed(rx: &mut Option<watch::Receiver<bool>>) -> bool {
+async fn remote_enabled_changed(rx: Option<&mut watch::Receiver<bool>>) -> bool {
     match rx {
         Some(rx) => rx.changed().await.is_ok(),
         None => std::future::pending().await,
@@ -385,7 +447,7 @@ async fn remote_enabled_changed(rx: &mut Option<watch::Receiver<bool>>) -> bool 
 }
 
 async fn next_remote_frame(
-    rx: &mut Option<watch::Receiver<Option<(String, String)>>>,
+    rx: Option<&mut watch::Receiver<Option<(String, String)>>>,
 ) -> Option<(String, String)> {
     match rx {
         Some(rx) => {
@@ -475,3 +537,7 @@ impl RemoteConnection {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/sync.rs"]
+mod tests;

@@ -70,7 +70,7 @@ pub struct PlaylistManager {
     pub(crate) sync_wakeup: Arc<Notify>,
     pub(super) queued_count: Arc<Mutex<usize>>,
     pub(super) sung_count: Arc<Mutex<usize>>,
-    pub(super) sync_error: Arc<Mutex<Option<String>>>,
+    pub(super) sync_error: Arc<Mutex<super::sync::SyncError>>,
     pub(super) last_handled_song: Arc<Mutex<Option<PlaylistSong>>>,
     pub(crate) progress_gate: Arc<Mutex<ProgressGate>>,
 }
@@ -99,7 +99,7 @@ impl PlaylistManager {
             sync_wakeup: Arc::new(Notify::new()),
             queued_count: Arc::new(Mutex::new(0)),
             sung_count: Arc::new(Mutex::new(0)),
-            sync_error: Arc::new(Mutex::new(None)),
+            sync_error: Arc::default(),
             last_handled_song: Arc::new(Mutex::new(None)),
             progress_gate: Arc::new(Mutex::new(ProgressGate::default())),
         }
@@ -207,9 +207,9 @@ impl PlaylistManager {
             .take()
     }
 
-    /// 读取重试耗尽后的歌单错误；同步成功后清除。
+    /// 读取重试耗尽或定时同步连续失败后的错误，同步成功后清除。
     pub async fn get_sync_error(&self) -> Option<String> {
-        self.sync_error.lock().await.clone()
+        self.sync_error.lock().await.message.clone()
     }
 
     /// 读取设备当前歌曲的地址。
