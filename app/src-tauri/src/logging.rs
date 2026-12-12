@@ -96,6 +96,12 @@ pub fn initialize<R: Runtime>(app: AppHandle<R>) -> Result<(), log::SetLoggerErr
     if let Some(error) = file_error {
         log::warn!("文件日志初始化失败，当前记录仅保留在内存：{error}");
     }
+    log::info!(
+        "应用启动：{} v{} ({})",
+        env!("CARGO_PKG_NAME"),
+        app.package_info().version,
+        std::env::consts::OS
+    );
     Ok(())
 }
 
