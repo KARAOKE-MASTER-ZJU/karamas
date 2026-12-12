@@ -197,11 +197,14 @@ async fn recast_with_caster(
     playback_lock: &Mutex<()>,
 ) -> i32 {
     let Ok(_playback) = playback_lock.try_lock() else {
+        warn!("无法重新投屏，其他播放操作正在进行");
         return -2;
     };
     let Some((song, token)) = gate.lock().await.begin_recast() else {
+        info!("跳过重新投屏，当前没有歌曲");
         return 0;
     };
+    info!("开始重新投屏，曲目={song}，播放版本={token}");
     // YouTube extraction (30s) and indexed DASH preparation (60s) precede
     // the device commands. Allow that shared cold-start path to finish.
     match tokio::time::timeout(Duration::from_secs(120), async {
@@ -239,15 +242,26 @@ pub(super) async fn play_and_confirm(
     token: u64,
     gate: &Mutex<progress_gate::ProgressGate>,
 ) -> bool {
-    if gate.lock().await.revision() != token {
-        return false;
+    {
+        let state = gate.lock().await;
+        if state.revision() != token {
+            warn_stale_playback("投屏前播放版本已变化", song, token, &state);
+            return false;
+        }
     }
     match caster.play_song(&cast::SongRef(song.to_owned())).await {
-        Ok(()) => gate.lock().await.play_succeeded(
-            token,
-            caster.capabilities().hardware_progress,
-            std::time::Instant::now(),
-        ),
+        Ok(()) => {
+            let mut state = gate.lock().await;
+            let confirmed = state.play_succeeded(
+                token,
+                caster.capabilities().hardware_progress,
+                std::time::Instant::now(),
+            );
+            if !confirmed {
+                warn_stale_playback("设备已响应，播放确认已失效", song, token, &state);
+            }
+            confirmed
+        }
         Err(error) => {
             if caster.kind() == cast::CasterKind::Local {
                 gate.lock().await.play_failed(token);
@@ -256,6 +270,15 @@ pub(super) async fn play_and_confirm(
             false
         }
     }
+}
+
+fn warn_stale_playback(reason: &str, song: &str, token: u64, state: &progress_gate::ProgressGate) {
+    let current = state.song();
+    let current_song = current.as_ref().map_or("无", |(_, url)| url.as_str());
+    warn!(
+        "{reason}，请求曲目={song}，请求版本={token}，当前版本={}，当前曲目={current_song}",
+        state.revision()
+    );
 }
 
 fn extract_bvid(video_url: &str) -> Option<(String, u32)> {
