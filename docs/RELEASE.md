@@ -4,12 +4,9 @@
 
 ## 应用版本
 
-运行 `pnpm version:set 0.2.0` 统一更新应用和核心库版本。
+先在 [`CHANGELOG.md`](../CHANGELOG.md) 的 `[Unreleased]` 下写好本版本的更新记录，再运行 `pnpm version:set 0.2.0` 统一更新应用和核心库版本。命令会在 `[Unreleased]` 下加上 `[0.2.0]` 标题，已有该标题时不再添加；`[Unreleased]` 下没有记录时报错，不改动任何文件。
 
-发布 tag 使用 `v<版本号>`，[`CHANGELOG.md`](../CHANGELOG.md) 中保留对应的 `[版本号]` 记录。
-
-> [!IMPORTANT]
-> **发布Release之前一定要在[Unreleased]下加上[x.x.x]的二级标题，否则会发布失败。**
+发布 tag 使用 `v<版本号>`。发布工作流从 `CHANGELOG.md` 读取对应版本的记录作为 Release 说明，缺少时发布失败。
 
 ## 发布 Secrets
 

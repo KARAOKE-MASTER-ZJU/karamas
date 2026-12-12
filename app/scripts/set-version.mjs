@@ -21,6 +21,28 @@ function replaceVersion(source, pattern, path) {
   );
 }
 
+// 把 [Unreleased] 下的记录归入新版本；已有该版本标题时保持原样。
+function addChangelogHeading(source) {
+  const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (new RegExp(`^## \\[${escaped}\\](?: - .+)?$`, "m").test(source)) {
+    return source;
+  }
+  const headings = [
+    ...source.matchAll(/^## \[Unreleased\][^\S\r\n]*(\r?\n)/gm),
+  ];
+  if (headings.length !== 1) {
+    throw new Error("CHANGELOG.md 中未找到唯一的 [Unreleased] 标题");
+  }
+  const [{ 0: heading, 1: newline, index }] = headings;
+  const start = index + heading.length;
+  const rest = source.slice(start);
+  const next = rest.search(/^## /m);
+  if (!(next === -1 ? rest : rest.slice(0, next)).trim()) {
+    throw new Error("CHANGELOG.md 的 [Unreleased] 下还没有更新记录");
+  }
+  return `${source.slice(0, start)}${newline}## [${version}]${newline}${rest}`;
+}
+
 try {
   if (!version || extra.length || !semver.test(version)) {
     throw new Error(
@@ -33,6 +55,7 @@ try {
     "app/src-tauri/Cargo.toml",
     "karamas_core/Cargo.toml",
     "Cargo.lock",
+    "CHANGELOG.md",
   ];
   const files = paths.map((path) => {
     const absolute = fileURLToPath(new URL(`../../${path}`, import.meta.url));
@@ -63,6 +86,7 @@ try {
         ),
       files[3].original,
     ),
+    addChangelogHeading(files[4].original),
   ];
 
   const written = [];
@@ -76,6 +100,11 @@ try {
     throw cause;
   }
   log(`应用和核心库版本已统一更新为 ${version}`);
+  log(
+    updated[4] === files[4].original
+      ? `CHANGELOG.md 已有 [${version}] 记录，未改动`
+      : `CHANGELOG.md 已把 [Unreleased] 下的记录归入 [${version}]`,
+  );
 } catch (cause) {
   error(cause.message);
   process.exitCode = 1;
