@@ -38,10 +38,16 @@ if (mode === "android") {
     sha256: hash.digest("hex"),
   });
 } else if (mode === "release") {
-  const [directory, releasePath, notesPath, version] = args;
+  const [directory, releasePath, notesPath, version, repository] = args;
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*\/(?!\.{1,2}$)[\w.-]+$/i.test(repository))
+    throw new Error("GitHub 仓库名格式应为 <owner>/<repo>");
   const release = readJson(releasePath);
   if (release.tag_name !== `v${version}` || !release.draft)
     throw new Error("更新清单只能写入对应版本的 Release 草稿");
+  // 草稿链接可能含 untagged-*，用正式 tag 生成下载链接，避免消耗匿名 API 配额。
+  const downloadBase = `https://github.com/${repository}/releases/download/${encodeURIComponent(release.tag_name)}`;
+  const downloadUrl = (asset) =>
+    `${downloadBase}/${encodeURIComponent(asset.name)}`;
   const notes = readFileSync(notesPath, "utf8").trim();
   const platforms = {};
   const archNames = {
@@ -81,7 +87,7 @@ if (mode === "android") {
     const signature = readFileSync(join(directory, file), "utf8").trim();
     if (!asset || !signature || platforms[key])
       throw new Error(`更新包缺失、重复或签名为空：${name}`);
-    platforms[key] = { url: asset.url, signature };
+    platforms[key] = { url: downloadUrl(asset), signature };
   }
   const expected = [
     ...["i686", "x86_64", "aarch64"].map((arch) => `windows-${arch}-nsis`),
@@ -109,7 +115,7 @@ if (mode === "android") {
       throw new Error(`Android 更新包信息不一致：${abi}`);
     versionCode = metadata.versionCode;
     androidPlatforms[abi] = {
-      url: asset.url,
+      url: downloadUrl(asset),
       size: metadata.size,
       sha256: metadata.sha256,
     };
@@ -128,6 +134,6 @@ if (mode === "android") {
   });
 } else {
   throw new Error(
-    "用法：update-manifests.mjs android <APK> <ABI> <tauri.properties> <输出文件>，或 release <目录> <Release JSON> <更新日志> <版本>",
+    "用法：update-manifests.mjs android <APK> <ABI> <tauri.properties> <输出文件>，或 release <目录> <Release JSON> <更新日志> <版本> <owner>/<repo>",
   );
 }
