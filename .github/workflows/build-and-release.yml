@@ -328,6 +328,36 @@ jobs:
             app/src-tauri/gen/android/**/*.gradle*
             app/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties
 
+      # runner 共用出口 IP，几个 Android 任务同时直连 Maven Central 会被限流（429）。
+      - name: Maven Central 改用 Google 镜像
+        run: |
+          init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init_dir"
+          cat > "$init_dir/maven-central-mirror.gradle" <<'GRADLE'
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+
+          def useMirror = { RepositoryHandler repositories ->
+              repositories.withType(MavenArtifactRepository).configureEach { repository ->
+                  if (repository.url.toString().startsWith('https://repo.maven.apache.org/maven2')) {
+                      repository.url = mirror
+                  }
+              }
+          }
+
+          // 插件门户会把 Maven Central 上的包重定向回 Central，镜像要排在门户前面。
+          beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  maven { url = mirror }
+                  gradlePluginPortal()
+              }
+          }
+
+          allprojects {
+              useMirror(buildscript.repositories)
+              useMirror(repositories)
+          }
+          GRADLE
+
       - name: 安装 Android SDK 和 NDK
         uses: android-actions/setup-android@v4
         with:
