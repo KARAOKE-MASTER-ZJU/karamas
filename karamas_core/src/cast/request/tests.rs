@@ -81,7 +81,7 @@ async fn control_requests_retry_only_timeouts_before_response_headers() {
                 .await
         })
         .await
-        .expect("持续超时的控制请求必须结束重试");
+        .expect("等待控制请求结束重试超时");
         server.abort();
         let calls = calls.load(Ordering::SeqCst);
         if retries {

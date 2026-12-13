@@ -516,7 +516,7 @@ async fn unconfirmed_switch_requests_next_again_before_recasting_room_song() {
         .unwrap();
     manager.sync_playlist(&mut callback, true).await.unwrap();
     request(&mut requests).await;
-    assert!(received.try_recv().is_err(), "第一次未确认时不能重放 A");
+    assert!(received.try_recv().is_err(), "第一次未确认时重复投屏了 A");
     assert_eq!(request(&mut requests).await["idArrayHash"], "H1");
 
     tokio::time::timeout(Duration::from_secs(5), manager.sync_wakeup.notified())

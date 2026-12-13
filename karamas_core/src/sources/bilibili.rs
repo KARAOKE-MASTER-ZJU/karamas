@@ -409,7 +409,7 @@ mod tests {
             true,
         )
         .await
-        .expect("目标视频应提供匿名 1080P DASH");
+        .expect("获取匿名 1080P 失败");
         match media.media {
             BilibiliMedia::Dash {
                 width,
@@ -421,7 +421,7 @@ mod tests {
                 assert!(video_url.starts_with("https://"));
                 assert!(audio_url.starts_with("https://"));
             }
-            BilibiliMedia::Direct { .. } => panic!("1080P 不应退回单文件 720P"),
+            BilibiliMedia::Direct { .. } => panic!("1080P 退回成了单文件流"),
         }
     }
 }

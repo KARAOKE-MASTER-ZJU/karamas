@@ -114,9 +114,9 @@ async fn discovery_notifies_devices_before_location_stream_closes() {
     );
     tokio::pin!(collection);
     tokio::select! {
-        result = &mut collection => panic!("地址流关闭前不应结束：{result:?}"),
+        result = &mut collection => panic!("地址流关闭前提前结束：{result:?}"),
         update = received.recv() => assert_eq!(update.as_deref(), Some(url.as_str())),
-        _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("地址流仍然打开时必须解析并通知设备"),
+        _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("等待设备解析通知超时"),
     }
     server.await.unwrap();
     drop(sender);

@@ -107,10 +107,7 @@ async fn receive_keeps_processing_after_bad_and_stale_messages_and_keeps_sending
             }))
             .await
             .unwrap();
-        let frame = sent
-            .recv()
-            .await
-            .expect("坏消息和旧会话仍需 ACK，接收循环不能退出");
+        let frame = sent.recv().await.expect("未收到 ACK");
         let sequence = frame.options.unwrap().sequence;
         assert!(sequence > last_sequence);
         last_sequence = sequence;
@@ -127,7 +124,7 @@ async fn receive_keeps_processing_after_bad_and_stale_messages_and_keeps_sending
     }
     let event = tokio::time::timeout(Duration::from_secs(1), observed.recv())
         .await
-        .expect("坏消息之后必须继续处理正常回传")
+        .expect("未收到后续设备回传")
         .unwrap();
     assert_eq!(event.session, current.id);
     assert_eq!(event.position_secs, Some(19));
@@ -154,7 +151,7 @@ async fn rejected_auth_does_not_subscribe() {
         },
         Arc::new(RwLock::new(None)),
         ready,
-        |_| panic!("鉴权失败不能产生设备回传"),
+        |_| panic!("鉴权失败后意外收到设备回传"),
     )
     .await;
     assert!(result.is_err());
@@ -265,7 +262,7 @@ async fn play_with_unavailable_subscription(
     // 远短于 15 秒订阅超时：重新引入等待会在这里失败。
     let request = tokio::time::timeout(Duration::from_secs(2), received)
         .await
-        .expect("订阅未就绪或失败时，仍必须立即发送 HTTP 播放命令")
+        .expect("等待 HTTP 播放命令超时")
         .unwrap();
     let form: std::collections::HashMap<_, _> =
         url::form_urlencoded::parse(&request).into_owned().collect();
@@ -278,7 +275,7 @@ async fn play_with_unavailable_subscription(
     assert_eq!(
         caster.get_progress().await.unwrap().total_secs,
         0,
-        "HTTP 尚未成功不能启动本地计时"
+        "HTTP 响应前已启动本地计时"
     );
     if early_report {
         let session = active.read().unwrap().as_ref().unwrap().clone();
@@ -302,7 +299,7 @@ async fn play_with_unavailable_subscription(
                 (snapshot.progress.current_secs, snapshot.progress.total_secs),
                 (37, 212)
             );
-            assert!(!snapshot.is_playing, "HTTP 播放响应不能覆盖先到的暂停回传");
+            assert!(!snapshot.is_playing, "HTTP 播放响应覆盖了先到的暂停回传");
         } else {
             assert_eq!(snapshot.progress.total_secs, 180);
             assert!(snapshot.is_playing);
@@ -321,7 +318,7 @@ async fn play_with_unavailable_subscription(
             .unwrap();
         assert!(
             connections.try_recv().is_err(),
-            "播放入口应复用已启动的广播连接"
+            "播放入口新建了多余的广播连接"
         );
     }
 }
@@ -438,7 +435,7 @@ async fn tv_pause_resume_seek_and_song_switch_update_the_current_timeline() {
     .await;
     assert!(
         !receiver.playback_snapshot().unwrap().is_playing,
-        "本地状态应被后续回传校正"
+        "后续回传未校正本地播放状态"
     );
 
     let second = receiver.begin_play(3, 4);

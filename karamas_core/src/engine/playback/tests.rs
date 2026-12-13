@@ -141,7 +141,7 @@ async fn recast_session(hardware: bool, fail: bool) -> (Arc<TestCaster>, Arc<Eng
 async fn wait_for_start(caster: &TestCaster) {
     tokio::time::timeout(Duration::from_secs(1), caster.started.notified())
         .await
-        .expect("新起播不应等待旧请求超时");
+        .expect("等待起播超时");
 }
 
 fn recast(ctx: &Arc<EngineContext>) -> tokio::task::JoinHandle<RecastResult> {
@@ -199,7 +199,7 @@ async fn only_the_last_recast_can_confirm_and_room_echo_does_not_interrupt_it() 
     assert_eq!(second.await.unwrap(), RecastResult::Superseded);
     tokio::time::timeout(Duration::from_secs(1), update_playback(&ctx, "B".into()))
         .await
-        .expect("同版本的房间确认不能另起一次投屏");
+        .expect("等待房间确认超时");
     assert!(!ctx.is_playing());
     caster.reply.notify_one();
     assert_eq!(latest.await.unwrap(), RecastResult::Played);
@@ -386,7 +386,7 @@ async fn reported_pause_drives_display_and_next_toggle_while_other_casters_keep_
         gate.play_succeeded(revision, false, std::time::Instant::now());
     }
     assert_eq!(sample_progress(&ctx).await, (37, 212));
-    assert!(!ctx.is_playing(), "回传暂停应覆盖引擎保存的播放状态");
+    assert!(!ctx.is_playing(), "回传暂停未更新播放状态");
     assert!(
         super::super::controls::toggle_pause(&ctx).await.unwrap(),
         "电视暂停后点击按钮应发送恢复"
@@ -447,10 +447,10 @@ async fn pending_device_query_does_not_block_progress_or_auto_next() {
         }
     })
     .await
-    .expect("挂起的查询不能阻塞进度显示");
+    .expect("等待进度显示超时");
     {
         let mut gate = ctx.playlist_manager.progress_gate.lock().await;
-        assert!(gate.auto_next.observe_finished(), "暂停时不能触发提前切歌");
+        assert!(gate.auto_next.observe_finished(), "暂停时已提前触发切歌");
         gate.auto_next.reset_for_playback();
     }
     {
@@ -466,7 +466,7 @@ async fn pending_device_query_does_not_block_progress_or_auto_next() {
         }
     })
     .await
-    .expect("挂起的查询不能阻塞恢复后的进度采样");
+    .expect("等待进度采样超时");
     let mut gate = ctx.playlist_manager.progress_gate.lock().await;
     assert!(
         !gate.auto_next.observe_finished(),
@@ -587,7 +587,7 @@ async fn local_acknowledgement_does_not_wait_for_progress_control() {
     };
     tokio::time::timeout(Duration::from_secs(1), operation)
         .await
-        .expect("操作确认不能等待控制锁");
+        .expect("等待操作确认超时");
 }
 
 // 拖动未结束或暂停且未播完时，不能消费当前歌曲的自动切歌机会。
@@ -629,7 +629,7 @@ async fn native_scrubbing_and_pause_do_not_advance_playlist() {
         let mut gate = ctx.playlist_manager.progress_gate.lock().await;
         assert!(
             gate.auto_next.observe_finished(),
-            "原生操作期间不能提前切歌"
+            "原生操作期间已提前触发切歌"
         );
         gate.auto_next.reset_for_playback();
     }
@@ -641,7 +641,7 @@ async fn native_scrubbing_and_pause_do_not_advance_playlist() {
     assert_eq!(sample_progress(&ctx).await, (180, 180));
     {
         let mut gate = ctx.playlist_manager.progress_gate.lock().await;
-        assert!(!gate.auto_next.observe_finished(), "恢复播放后应按进度切歌");
+        assert!(!gate.auto_next.observe_finished(), "恢复播放后未按进度切歌");
         gate.auto_next.reset_for_playback();
     }
     // 松开末尾的滑块后解除 seeking，即使处于暂停状态也允许结束切歌。
@@ -651,7 +651,7 @@ async fn native_scrubbing_and_pause_do_not_advance_playlist() {
     assert_eq!(sample_progress(&ctx).await, (180, 180));
     {
         let mut gate = ctx.playlist_manager.progress_gate.lock().await;
-        assert!(!gate.auto_next.observe_finished(), "播放完成后应切歌");
+        assert!(!gate.auto_next.observe_finished(), "播放完成后未切歌");
         gate.auto_next.reset_for_playback();
     }
     // 旧曲还在播放时新歌已进入队列同步，原生播放事件不能解除新歌的等待状态。
@@ -718,6 +718,6 @@ async fn room_confirming_the_song_already_playing_does_not_recast() {
     let (caster, ctx) = playing_session(30).await;
     tokio::time::timeout(Duration::from_secs(1), update_playback(&ctx, "A".into()))
         .await
-        .expect("已确认播放的歌不能等待设备");
+        .expect("等待房间确认超时");
     assert!(caster.songs.lock().await.is_empty());
 }

@@ -194,7 +194,7 @@ async fn target_comparison_finds_device_that_only_answers_ssdp_all_and_deduplica
         location = receiver.recv() => assert_eq!(location.as_deref(), Some("http://127.0.0.1/description.xml")),
     }
     let locations = discovery.await.unwrap();
-    assert!(receiver.try_recv().is_err(), "重复响应不能重复通知");
+    assert!(receiver.try_recv().is_err(), "收到重复通知");
     assert_eq!(locations, vec!["http://127.0.0.1/description.xml"]);
     responder.abort();
 }
@@ -246,7 +246,7 @@ async fn parallel_interfaces_notify_once_even_when_another_interface_fails() {
             }
         })
         .await
-        .expect("各接口应同时开始搜索");
+        .expect("等待各接口开始搜索超时");
         let reply = response("http://127.0.0.1/renderer.xml");
         for source in sources {
             server.send_to(reply.as_bytes(), source).await.unwrap();
@@ -265,16 +265,13 @@ async fn parallel_interfaces_notify_once_even_when_another_interface_fails() {
     tokio::pin!(discovery);
     tokio::select! {
         biased;
-        _ = &mut discovery => panic!("应在探测结束前通知设备地址"),
+        _ = &mut discovery => panic!("探测结束前未通知设备地址"),
         location = receiver.recv() => assert_eq!(location.as_deref(), Some("http://127.0.0.1/renderer.xml")),
     }
     let locations = discovery.await.unwrap();
     responder.await.unwrap();
     assert_eq!(locations, vec!["http://127.0.0.1/renderer.xml"]);
-    assert!(
-        receiver.try_recv().is_err(),
-        "跨接口和跨目标的重复地址只能通知一次"
-    );
+    assert!(receiver.try_recv().is_err(), "同一设备地址通知了多次");
 }
 
 #[test]

@@ -80,6 +80,6 @@ mod tests {
         let duration = get_mp4_duration(&direct_link).await.expect("解析时长失败");
 
         println!("解析成功！视频时长为: {:?}", duration);
-        assert!(duration.as_secs() > 0, "时长应该大于0");
+        assert!(duration.as_secs() > 0, "解析出的时长为 0");
     }
 }

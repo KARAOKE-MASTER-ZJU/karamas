@@ -197,7 +197,7 @@ mod tests {
             "https://cdn.example/live/channel/part.ts?sig=segment",
         ]) {
             let Resource::Remote(url) = hls.resource(&client, path, "").await.unwrap() else {
-                panic!("分片和密钥应返回上游资源地址");
+                panic!("未返回上游资源地址");
             };
             assert_eq!(url.as_str(), expected);
         }
