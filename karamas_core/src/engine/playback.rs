@@ -34,29 +34,101 @@ pub async fn get_current_progress() -> (i32, i32) {
     ctx.current_progress().await
 }
 
-/// 当前歌曲有 URL 时开始播放；无 URL 时保持已有播放。
-pub(super) async fn update_playback(ctx: &EngineContext, video_url: String) {
-    let _playback = ctx.playback_lock.lock().await;
-    let gate = &ctx.playlist_manager.progress_gate;
-    let token = {
-        let gate = gate.lock().await;
-        // 乐观切歌时设备已先放上这首，房间确认后不再重新投屏。
-        if gate.is_confirmed(&video_url) {
-            return;
-        }
-        gate.play_token(&video_url)
+#[derive(Debug, PartialEq, Eq)]
+pub enum RecastResult {
+    Played,
+    NoCurrentSong,
+    Superseded,
+    Failed(String),
+}
+
+enum PlaybackRequest {
+    Song(String),
+    Recast,
+}
+
+pub(super) async fn update_playback(ctx: &Arc<EngineContext>, video_url: String) {
+    run_playback(ctx, PlaybackRequest::Song(video_url)).await;
+}
+
+/// 重新投屏设备当前的歌曲，不触发房间刷新。
+pub async fn recast_current_song(ctx: &Arc<EngineContext>) -> RecastResult {
+    run_playback(ctx, PlaybackRequest::Recast).await
+}
+
+async fn run_playback(ctx: &Arc<EngineContext>, request: PlaybackRequest) -> RecastResult {
+    let handle = {
+        let mut gate = ctx.playlist_manager.progress_gate.lock().await;
+        let recast = matches!(request, PlaybackRequest::Recast);
+        let (song, token) = match request {
+            PlaybackRequest::Song(url) => {
+                if gate.is_confirmed(&url) {
+                    return RecastResult::Played;
+                }
+                let Some(token) = gate.play_token(&url) else {
+                    return RecastResult::Superseded;
+                };
+                (url, token)
+            }
+            PlaybackRequest::Recast => {
+                let Some(current) = gate.begin_recast() else {
+                    info!("跳过重新投屏，当前没有歌曲");
+                    return RecastResult::NoCurrentSong;
+                };
+                current
+            }
+        };
+        let session = ctx.clone();
+        ctx.start_playback(token, async move {
+            // 排队等锁也属于本次起播，后来的请求可以取消它。
+            let _playback = session.playback_lock.clone().lock_owned().await;
+            let gate = &session.playlist_manager.progress_gate;
+            let play = async {
+                prepare_duration(&song, &session.duration_cache).await;
+                play_and_confirm(&*session.caster, &song, token, gate).await
+            };
+            let result = if recast {
+                info!("开始重新投屏，曲目={song}，播放版本={token}");
+                // 给 YouTube 解析和 DASH 冷启动留出时间。
+                tokio::time::timeout(Duration::from_secs(120), play)
+                    .await
+                    .unwrap_or_else(|_| {
+                        warn!("重新投屏超时");
+                        RecastResult::Failed("重新投屏超时".into())
+                    })
+            } else {
+                info!("通知设备准备拉取路径: {song}");
+                play.await
+            };
+            if result == RecastResult::Played {
+                session.is_playing.store(true, Ordering::SeqCst);
+            }
+            super::remote::wake();
+            result
+        })
     };
-    let Some(token) = token else {
-        return;
+    let Some(handle) = handle else {
+        return RecastResult::Superseded;
     };
-    info!("通知设备准备拉取路径: {}", video_url);
-    // 先准备完整时长，再通知设备播放，避免临时时长影响自动切歌。
-    prepare_duration(&video_url, &ctx.duration_cache).await;
-    if play_and_confirm(&*ctx.caster, &video_url, token, gate).await {
-        ctx.is_playing.store(true, Ordering::SeqCst);
+    let id = handle.id();
+    let result = handle.await;
+    let mut active = ctx
+        .active_playback
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    // 被取消的调用可能比接管者更晚收尾，只能清理自己的句柄。
+    if active
+        .as_ref()
+        .is_none_or(|(_, current)| current.id() != id)
+    {
+        return RecastResult::Superseded;
     }
-    // 新曲起播（含自动切歌）立即上报，不必等心跳。
-    super::remote::wake();
+    *active = None;
+    match result {
+        Ok(result) => result,
+        Err(error) if error.is_cancelled() => RecastResult::Superseded,
+        Err(error) => RecastResult::Failed(format!("起播任务异常：{error}")),
+    }
 }
 
 pub(super) async fn sample_progress(ctx: &Arc<EngineContext>) -> (i32, i32) {
@@ -175,53 +247,6 @@ pub(super) async fn sample_progress(ctx: &Arc<EngineContext>) -> (i32, i32) {
     (current, total)
 }
 
-/// 1 = confirmed, 0 = no current song, -1 = failed/timed out/superseded, -2 = busy.
-pub async fn recast_current_song(ctx: &EngineContext) -> i32 {
-    let result = recast_with_caster(
-        &*ctx.caster,
-        &ctx.playlist_manager.progress_gate,
-        &ctx.duration_cache,
-        &ctx.playback_lock,
-    )
-    .await;
-    if result == 1 {
-        ctx.is_playing.store(true, Ordering::SeqCst);
-    }
-    result
-}
-
-async fn recast_with_caster(
-    caster: &dyn cast::Caster,
-    gate: &Mutex<progress_gate::ProgressGate>,
-    cache: &Mutex<std::collections::HashMap<String, u32>>,
-    playback_lock: &Mutex<()>,
-) -> i32 {
-    let Ok(_playback) = playback_lock.try_lock() else {
-        warn!("无法重新投屏，其他播放操作正在进行");
-        return -2;
-    };
-    let Some((song, token)) = gate.lock().await.begin_recast() else {
-        info!("跳过重新投屏，当前没有歌曲");
-        return 0;
-    };
-    info!("开始重新投屏，曲目={song}，播放版本={token}");
-    // YouTube extraction (30s) and indexed DASH preparation (60s) precede
-    // the device commands. Allow that shared cold-start path to finish.
-    match tokio::time::timeout(Duration::from_secs(120), async {
-        prepare_duration(&song, cache).await;
-        play_and_confirm(caster, &song, token, gate).await
-    })
-    .await
-    {
-        Ok(true) => 1,
-        Ok(false) => -1,
-        Err(_) => {
-            warn!("重新投屏超时");
-            -1
-        }
-    }
-}
-
 pub(super) async fn prepare_duration(
     song: &str,
     cache: &Mutex<std::collections::HashMap<String, u32>>,
@@ -241,12 +266,12 @@ pub(super) async fn play_and_confirm(
     song: &str,
     token: u64,
     gate: &Mutex<progress_gate::ProgressGate>,
-) -> bool {
+) -> RecastResult {
     {
         let state = gate.lock().await;
         if state.revision() != token {
             warn_stale_playback("投屏前播放版本已变化", song, token, &state);
-            return false;
+            return RecastResult::Superseded;
         }
     }
     match caster.play_song(&cast::SongRef(song.to_owned())).await {
@@ -259,15 +284,23 @@ pub(super) async fn play_and_confirm(
             );
             if !confirmed {
                 warn_stale_playback("设备已响应，播放确认已失效", song, token, &state);
+                return RecastResult::Superseded;
             }
-            confirmed
+            RecastResult::Played
         }
         Err(error) => {
+            let mut state = gate.lock().await;
+            if state.revision() != token {
+                return RecastResult::Superseded;
+            }
             if caster.kind() == cast::CasterKind::Local {
-                gate.lock().await.play_failed(token);
+                state.play_failed(token);
             }
             warn!("投屏失败：曲目={}，错误={}", song, error);
-            false
+            RecastResult::Failed(match error {
+                cast::CastError::Device(message) => message,
+                cast::CastError::Unsupported => "当前设备不支持播放这首歌".into(),
+            })
         }
     }
 }

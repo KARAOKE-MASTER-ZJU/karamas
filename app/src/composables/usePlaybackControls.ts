@@ -23,8 +23,6 @@ export function usePlaybackControls() {
             : "当前没有可重新投屏的歌曲",
           "warning",
         );
-      else if (result === "busy")
-        notify("正在处理播放操作，请稍后重试", "warning");
     });
   }
   return {

@@ -147,6 +147,7 @@ pub async fn connect_room(
         volume: std::sync::atomic::AtomicU32::new(0),
         volume_control: Mutex::new(None),
         playback_lock: Arc::new(Mutex::new(())),
+        active_playback: Default::default(),
         progress_control: Mutex::new(0),
         // danmaku_on: AtomicBool::new(false),
         // quality_qn: AtomicU32::new(cast::Quality::default().as_qn()),
@@ -172,7 +173,9 @@ pub async fn connect_room(
             let session = session.clone();
             Box::pin(async move {
                 let Some(ctx) = session.upgrade() else { return };
-                update_playback(&ctx, video_url).await;
+                // 歌单同步继续接收换歌通知，不等设备完成起播。
+                let session = ctx.clone();
+                let _ = ctx.spawn_task(async move { update_playback(&session, video_url).await });
             })
         },
         remote_sync,

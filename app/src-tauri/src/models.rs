@@ -99,8 +99,8 @@ pub enum RecastResult {
     /// 播放请求已成功确认。
     Played,
     NoCurrentSong,
-    /// 当前已有播放操作正在处理。
-    Busy,
+    /// 后续的切歌或重投已接管播放。
+    Superseded,
 }
 
 /// 系统分享面板的位置，保持命令参数独立于平台插件。

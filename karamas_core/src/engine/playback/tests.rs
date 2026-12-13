@@ -7,7 +7,7 @@ use tokio::sync::Notify;
 struct TestCaster {
     progress: Arc<LocalProgressTracker>,
     hardware: bool,
-    fail: bool,
+    fail: AtomicBool,
     started: Notify,
     reply: Notify,
     songs: Mutex<Vec<String>>,
@@ -29,7 +29,7 @@ impl TestCaster {
         Self {
             progress: LocalProgressTracker::new(),
             hardware,
-            fail,
+            fail: AtomicBool::new(fail),
             started: Notify::new(),
             reply: Notify::new(),
             songs: Mutex::new(Vec::new()),
@@ -62,7 +62,7 @@ impl Caster for TestCaster {
         self.songs.lock().await.push(song.0.clone());
         self.started.notify_one();
         self.reply.notified().await;
-        if self.fail {
+        if self.fail.load(Ordering::SeqCst) {
             return Err(CastError::Device("play failed".into()));
         }
         self.progress.start(180).await;
@@ -130,25 +130,36 @@ impl Caster for TestCaster {
     }
 }
 
+async fn recast_session(hardware: bool, fail: bool) -> (Arc<TestCaster>, Arc<EngineContext>) {
+    let caster = Arc::new(TestCaster::new(hardware, fail));
+    let ctx = context(caster.clone());
+    *ctx.playlist_manager.progress_gate.lock().await = setup(240).await.into_inner();
+    ctx.is_playing.store(false, Ordering::SeqCst);
+    (caster, ctx)
+}
+
+async fn wait_for_start(caster: &TestCaster) {
+    tokio::time::timeout(Duration::from_secs(1), caster.started.notified())
+        .await
+        .expect("新起播不应等待旧请求超时");
+}
+
+fn recast(ctx: &Arc<EngineContext>) -> tokio::task::JoinHandle<RecastResult> {
+    let ctx = ctx.clone();
+    tokio::spawn(async move { recast_current_song(&ctx).await })
+}
+
 #[tokio::test]
 async fn failed_initial_cast_can_retry_the_same_song_without_reconnecting() {
-    let mut caster = TestCaster::new(false, true);
-    let gate = setup(240).await;
-    let token = gate.lock().await.play_token("B").unwrap();
+    let (caster, ctx) = recast_session(false, true).await;
     caster.reply.notify_one();
-    assert!(!play_and_confirm(&caster, "B", token, &gate).await);
-    caster.fail = false;
+    update_playback(&ctx, "B".into()).await;
+    assert!(!ctx.is_playing());
+    caster.fail.store(false, Ordering::SeqCst);
     caster.reply.notify_one();
-    let result = recast_with_caster(
-        &caster,
-        &gate,
-        &Mutex::new(Default::default()),
-        &Mutex::new(()),
-    )
-    .await;
-    assert_eq!(result, 1);
+    assert_eq!(recast_current_song(&ctx).await, RecastResult::Played);
     assert_eq!(*caster.songs.lock().await, ["B", "B"]);
-    let mut state = gate.lock().await;
+    let mut state = ctx.playlist_manager.progress_gate.lock().await;
     assert_eq!(state.song(), Some((Some("B".into()), "B".into())));
     let revision = state.revision();
     assert_eq!(state.filter(revision, 0, 180), (0, 180));
@@ -156,50 +167,110 @@ async fn failed_initial_cast_can_retry_the_same_song_without_reconnecting() {
 }
 
 #[tokio::test]
-async fn recast_rejects_duplicates_and_masks_old_end_progress() {
-    let caster = TestCaster::new(false, false);
-    let gate = setup(240).await;
-    let cache = Mutex::new(Default::default());
-    let playback = Mutex::new(());
-    let (result, ()) = tokio::join!(
-        recast_with_caster(&caster, &gate, &cache, &playback),
-        async {
-            caster.started.notified().await;
-            assert_eq!(
-                recast_with_caster(&caster, &gate, &cache, &playback).await,
-                -2
-            );
-            let mut state = gate.lock().await;
-            let revision = state.revision();
-            let (current, total) = state.filter(revision, 298, 300);
-            assert_eq!((current, total), (-1, -1));
-            assert!(!state.auto_next.observe(current, total));
-            drop(state);
-            caster.reply.notify_one();
-        },
+async fn recast_preempts_blocked_playback_and_masks_old_end_progress() {
+    let (caster, ctx) = recast_session(false, false).await;
+    let session = ctx.clone();
+    let old = tokio::spawn(async move { update_playback(&session, "B".into()).await });
+    wait_for_start(&caster).await;
+    let latest = recast(&ctx);
+    wait_for_start(&caster).await;
+    old.await.unwrap();
+    {
+        let mut state = ctx.playlist_manager.progress_gate.lock().await;
+        let revision = state.revision();
+        assert_eq!(state.filter(revision, 298, 300), (-1, -1));
+        assert!(!state.auto_next.observe(298, 300));
+    }
+    caster.reply.notify_one();
+    assert_eq!(latest.await.unwrap(), RecastResult::Played);
+    assert_eq!(*caster.songs.lock().await, ["B", "B"]);
+}
+
+#[tokio::test]
+async fn only_the_last_recast_can_confirm_and_room_echo_does_not_interrupt_it() {
+    let (caster, ctx) = recast_session(false, false).await;
+    let first = recast(&ctx);
+    wait_for_start(&caster).await;
+    let second = recast(&ctx);
+    wait_for_start(&caster).await;
+    assert_eq!(first.await.unwrap(), RecastResult::Superseded);
+    let latest = recast(&ctx);
+    wait_for_start(&caster).await;
+    assert_eq!(second.await.unwrap(), RecastResult::Superseded);
+    tokio::time::timeout(Duration::from_secs(1), update_playback(&ctx, "B".into()))
+        .await
+        .expect("同版本的房间确认不能另起一次投屏");
+    assert!(!ctx.is_playing());
+    caster.reply.notify_one();
+    assert_eq!(latest.await.unwrap(), RecastResult::Played);
+    assert!(ctx.is_playing());
+    assert_eq!(*caster.songs.lock().await, ["B", "B", "B"]);
+}
+
+#[tokio::test]
+async fn a_different_song_supersedes_an_inflight_recast() {
+    let (caster, ctx) = recast_session(true, false).await;
+    let previous = recast(&ctx);
+    wait_for_start(&caster).await;
+    ctx.playlist_manager
+        .progress_gate
+        .lock()
+        .await
+        .update_song(Some("C".into()), Some("C".into()));
+    let session = ctx.clone();
+    let next = tokio::spawn(async move { update_playback(&session, "C".into()).await });
+    wait_for_start(&caster).await;
+    assert_eq!(previous.await.unwrap(), RecastResult::Superseded);
+    caster.reply.notify_one();
+    next.await.unwrap();
+    assert_eq!(*caster.songs.lock().await, ["B", "C"]);
+    assert!(ctx.is_playing());
+}
+
+#[tokio::test]
+async fn queued_recasts_leave_the_current_control_alone_and_only_start_once() {
+    let (caster, ctx) = recast_session(false, false).await;
+    let control = ctx.playback_lock.lock().await;
+    let first = recast_current_song(&ctx);
+    tokio::pin!(first);
+    assert!(futures_util::poll!(first.as_mut()).is_pending());
+    let latest = recast(&ctx);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), first)
+            .await
+            .unwrap(),
+        RecastResult::Superseded
     );
-    assert_eq!(result, 1);
+    assert!(caster.songs.lock().await.is_empty());
+    drop(control);
+    wait_for_start(&caster).await;
+    caster.reply.notify_one();
+    assert_eq!(latest.await.unwrap(), RecastResult::Played);
     assert_eq!(*caster.songs.lock().await, ["B"]);
 }
 
 #[tokio::test]
-async fn recast_failure_releases_busy_state_for_another_attempt() {
-    let mut caster = TestCaster::new(true, true);
-    let gate = setup(240).await;
-    let cache = Mutex::new(Default::default());
-    let playback = Mutex::new(());
+async fn stopping_the_session_cancels_an_inflight_recast() {
+    let (caster, ctx) = recast_session(false, false).await;
+    let pending = recast(&ctx);
+    wait_for_start(&caster).await;
+    ctx.stop_tasks();
+    assert_eq!(pending.await.unwrap(), RecastResult::Superseded);
+    assert!(ctx.playback_lock.try_lock().is_ok());
+}
+
+#[tokio::test]
+async fn recast_preserves_device_failure_and_allows_retry() {
+    let (caster, ctx) = recast_session(true, true).await;
     caster.reply.notify_one();
     assert_eq!(
-        recast_with_caster(&caster, &gate, &cache, &playback).await,
-        -1
+        recast_current_song(&ctx).await,
+        RecastResult::Failed("play failed".into())
     );
-    caster.fail = false;
+    caster.fail.store(false, Ordering::SeqCst);
     caster.reply.notify_one();
-    assert_eq!(
-        recast_with_caster(&caster, &gate, &cache, &playback).await,
-        1
-    );
-    let mut state = gate.lock().await;
+    assert_eq!(recast_current_song(&ctx).await, RecastResult::Played);
+    let mut state = ctx.playlist_manager.progress_gate.lock().await;
     let revision = state.revision();
     assert_eq!(state.filter(revision, 298, 180), (0, 180));
     let revision = state.revision();
@@ -208,35 +279,21 @@ async fn recast_failure_releases_busy_state_for_another_attempt() {
 
 #[tokio::test]
 async fn missing_current_song_does_not_send_a_play_command() {
-    let caster = TestCaster::new(false, false);
-    assert_eq!(
-        recast_with_caster(
-            &caster,
-            &Mutex::new(Default::default()),
-            &Mutex::new(Default::default()),
-            &Mutex::new(()),
-        )
-        .await,
-        0
-    );
+    let caster = Arc::new(TestCaster::new(false, false));
+    let ctx = context(caster.clone());
+    assert_eq!(recast_current_song(&ctx).await, RecastResult::NoCurrentSong);
     assert!(caster.songs.lock().await.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
 async fn recast_timeout_releases_busy_state_for_another_attempt() {
-    let caster = TestCaster::new(false, false);
-    let gate = setup(240).await;
-    let cache = Mutex::new(Default::default());
-    let playback = Mutex::new(());
+    let (caster, ctx) = recast_session(false, false).await;
     assert_eq!(
-        recast_with_caster(&caster, &gate, &cache, &playback).await,
-        -1
+        recast_current_song(&ctx).await,
+        RecastResult::Failed("重新投屏超时".into())
     );
     caster.reply.notify_one();
-    assert_eq!(
-        recast_with_caster(&caster, &gate, &cache, &playback).await,
-        1
-    );
+    assert_eq!(recast_current_song(&ctx).await, RecastResult::Played);
 }
 
 async fn setup(current: i32) -> Mutex<progress_gate::ProgressGate> {
@@ -354,6 +411,7 @@ fn context(caster: Arc<dyn Caster>) -> Arc<EngineContext> {
         volume: std::sync::atomic::AtomicU32::new(0),
         volume_control: Mutex::new(None),
         playback_lock: Arc::new(Mutex::new(())),
+        active_playback: Default::default(),
         progress_control: Mutex::new(0),
         rt: tokio::runtime::Handle::current(),
         tasks: std::sync::Mutex::new(vec![]),

@@ -80,13 +80,12 @@ pub async fn previous_song() -> CommandResult<()> {
 pub async fn recast_current_song() -> CommandResult<RecastResult> {
     let ctx = current_engine()?;
     match karamas_core::recast_current_song(&ctx).await {
-        1 => Ok(RecastResult::Played),
-        0 => Ok(RecastResult::NoCurrentSong),
-        -2 => Ok(RecastResult::Busy),
-        _ => Err(CommandError::new(
-            "PLAYBACK_FAILED",
-            "重新投屏失败或超时，请查看日志",
-        )),
+        karamas_core::RecastResult::Played => Ok(RecastResult::Played),
+        karamas_core::RecastResult::NoCurrentSong => Ok(RecastResult::NoCurrentSong),
+        karamas_core::RecastResult::Superseded => Ok(RecastResult::Superseded),
+        karamas_core::RecastResult::Failed(reason) => {
+            Err(CommandError::new("PLAYBACK_FAILED", reason))
+        }
     }
 }
 

@@ -375,22 +375,31 @@ export const useCastingStore = defineStore("casting", () => {
       playback.value.volume = target;
   }
 
+  // 允许再次点击接管卡住的起播。先前的调用不能结束新一轮的加载状态。
+  let recastSequence = 0;
   async function recast() {
-    return control(async () => {
-      recasting.value = true;
-      try {
-        const result = await castingApi.recast();
-        if (
-          result === "played" &&
-          playback.value &&
-          activeDevice.value?.kind !== "local"
-        )
-          playback.value.isPlaying = true;
-        return result;
-      } finally {
-        recasting.value = false;
-      }
-    });
+    if (!connected.value || sessionBusy.value) return;
+    const sequence = ++recastSequence;
+    const currentRevision = ++revision;
+    const device = activeDevice.value;
+    recasting.value = true;
+    try {
+      const result = await castingApi.recast();
+      if (sequence !== recastSequence || activeDevice.value !== device) return;
+      if (
+        result === "played" &&
+        currentRevision === revision &&
+        playback.value &&
+        device?.kind !== "local"
+      )
+        playback.value.isPlaying = true;
+      return result;
+    } catch (error) {
+      if (sequence === recastSequence && activeDevice.value === device)
+        throw error;
+    } finally {
+      if (sequence === recastSequence) recasting.value = false;
+    }
   }
   async function refreshPlaylist() {
     if (!connected.value || sessionBusy.value || refreshingPlaylist.value)

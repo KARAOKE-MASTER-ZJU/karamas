@@ -327,8 +327,13 @@ async fn execute(ctx: &Arc<EngineContext>, message: &Value) {
         },
         "setQuality" => set_quality(payload).await,
         "recast" => {
-            recast_current_song(ctx).await;
-            Ok(())
+            let session = ctx.clone();
+            ctx.spawn_task(async move {
+                if let super::RecastResult::Failed(error) = recast_current_song(&session).await {
+                    warn!("遥控重新投屏失败：{error}");
+                }
+            })
+            .map(|_| ())
         }
         other => return debug!("忽略未知遥控命令: {}", other),
     };

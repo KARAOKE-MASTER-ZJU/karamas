@@ -59,7 +59,7 @@ export interface LogSnapshot {
   retained: number;
 }
 
-export type RecastResult = "played" | "noCurrentSong" | "busy";
+export type RecastResult = "played" | "noCurrentSong" | "superseded";
 export interface BilibiliPart {
   pageIndex: number;
   page: number;

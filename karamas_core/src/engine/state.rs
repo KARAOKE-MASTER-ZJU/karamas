@@ -18,6 +18,8 @@ pub struct EngineContext {
     /// 音量查询与设置串行；内含上次从设备读到的音量。
     pub(super) volume_control: Mutex<Option<u32>>,
     pub(super) playback_lock: Arc<Mutex<()>>,
+    /// 只跟踪起播，暂停、进度和音量等控制任务不参与接管。
+    pub(super) active_playback: std::sync::Mutex<Option<(u64, tokio::task::AbortHandle)>>,
     /// 控制命令期间跳过采样；计数用于丢弃命令之前发出的查询。
     pub(super) progress_control: Mutex<u64>,
     /// 仅 Bilibili 投屏使用：本地跟踪的弹幕/清晰度状态（设备侧没有读回接口）。
@@ -67,9 +69,46 @@ impl EngineContext {
         Ok(task)
     }
 
+    /// 调用方持有进度锁，保证选定播放版本和登记起播任务之间不会换歌。
+    pub(super) fn start_playback<F>(
+        &self,
+        token: u64,
+        task: F,
+    ) -> Option<tokio::task::JoinHandle<F::Output>>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let mut active = self
+            .active_playback
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.stopped.load(Ordering::SeqCst) {
+            return None;
+        }
+        if let Some((version, current)) = active.as_ref() {
+            // 房间确认乐观切歌时，保留同版本的在途起播或重投。
+            if *version == token && !current.is_finished() {
+                return None;
+            }
+            current.abort();
+        }
+        let handle = self.rt.spawn(task);
+        *active = Some((token, handle.abort_handle()));
+        Some(handle)
+    }
+
     pub(super) fn stop_tasks(&self) {
         if self.stopped.swap(true, Ordering::SeqCst) {
             return;
+        }
+        if let Some((_, task)) = self
+            .active_playback
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            task.abort();
         }
         self.caster.stop_status_subscription();
         let tasks =
