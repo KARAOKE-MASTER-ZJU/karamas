@@ -4,7 +4,7 @@ use log::{info, trace};
 use reqwest::Client;
 use serde_json::Value;
 use std::sync::Arc;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, watch};
 
 pub(super) type PlaylistSong = (Option<String>, String);
 
@@ -114,6 +114,8 @@ pub struct PlaylistManager {
     pub(super) queued_count: Arc<Mutex<usize>>,
     pub(super) sung_count: Arc<Mutex<usize>>,
     pub(super) sync_error: Arc<Mutex<super::sync::SyncError>>,
+    /// 正在排队等同步锁的手动刷新。所有管理器副本共用这个计数。
+    pub(super) manual_waiters: watch::Sender<usize>,
     pub(super) last_handled_song: Arc<Mutex<Option<PlaylistSong>>>,
     pub(crate) progress_gate: Arc<Mutex<ProgressGate>>,
 }
@@ -144,6 +146,7 @@ impl PlaylistManager {
             queued_count: Arc::new(Mutex::new(0)),
             sung_count: Arc::new(Mutex::new(0)),
             sync_error: Arc::default(),
+            manual_waiters: watch::channel(0).0,
             last_handled_song: Arc::new(Mutex::new(None)),
             progress_gate: Arc::new(Mutex::new(ProgressGate::default())),
         }
@@ -178,12 +181,15 @@ impl PlaylistManager {
 
         trace!("正在获取播放列表: {}", url);
 
-        let resp = self
-            .client
-            .get(&url)
-            .send()
-            .await
-            .map_err(|e| format!("发送请求失败: {}", e))?;
+        let resp = self.client.get(&url).send().await.map_err(|e| {
+            if e.is_timeout() {
+                format!("请求点歌台超时：{e}")
+            } else if e.is_connect() {
+                format!("连接点歌台失败：{e}")
+            } else {
+                format!("发送请求失败：{e}")
+            }
+        })?;
         if !resp.status().is_success() {
             return Err(format!("请求失败，状态码: {}", resp.status()));
         }

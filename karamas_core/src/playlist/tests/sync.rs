@@ -206,7 +206,7 @@ async fn manual_success_resets_the_periodic_failure_streak_and_clears_the_warnin
             assert_eq!(manager.get_sync_error().await.is_some(), count == 3);
         }
         let (result, ()) = tokio::join!(
-            manager.sync_playlist(|_| async {}, false),
+            manager.refresh_playlist(|_| async {}),
             room.reply(200, r#"{"changed":false}"#)
         );
         result.unwrap();
@@ -430,4 +430,115 @@ async fn switching_back_while_the_first_summary_is_being_applied_restores_the_or
     assert_eq!(manager.current_hash().await, "H0");
     assert_eq!(manager.get_song_id().await.as_deref(), Some("A"));
     assert!(room.http.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn manual_refresh_replaces_a_stalled_poll_without_applying_or_reporting_it() {
+    let (manager, mut room) = room().await;
+    let background = manager.clone();
+    let poll = tokio::spawn(async move {
+        background
+            .sync_playlist_from(
+                |_| async { panic!("已取消的轮询触发了起播") },
+                SyncTrigger::Periodic,
+            )
+            .await
+    });
+    let mut stalled = receive(&mut room.http).await;
+    let (result, ()) = tokio::join!(
+        manager.refresh_playlist(|_| async { panic!("失败的刷新触发了起播") }),
+        async {
+            room.reply(503, "").await;
+            let mut tail = Vec::new();
+            time::timeout(Duration::from_secs(2), stalled.read_to_end(&mut tail))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    );
+    assert!(poll.await.unwrap().is_ok());
+    assert!(result.unwrap_err().contains("503"));
+    assert!(manager.get_sync_error().await.is_none());
+    assert_eq!(manager.sync_error.lock().await.periodic_failures, 0);
+}
+
+#[tokio::test]
+async fn manual_refresh_does_not_wait_for_background_retries() {
+    let (manager, mut room) = room().await;
+    let (task, mut played) = start(&manager);
+    let _held_ws = receive(&mut room.ws).await;
+    // 先等客户端读完 503 并关闭连接，确保刷新发生在重试间隔内。
+    let mut failed = receive(&mut room.http).await;
+    failed
+        .write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut tail = Vec::new();
+    time::timeout(Duration::from_secs(2), failed.read_to_end(&mut tail))
+        .await
+        .unwrap()
+        .unwrap();
+    let refresh = manager.refresh_playlist(|url| async move {
+        assert_eq!(url, "B");
+    });
+    let (result, ()) = tokio::join!(
+        time::timeout(PLAYLIST_RETRY_INTERVAL / 2, refresh),
+        room.reply(
+            200,
+            r#"{"changed":true,"hash":"H1","list":{"singing":{"id":"B","url":"B"}}}"#
+        )
+    );
+    result.expect("手动刷新超时").unwrap();
+    assert_eq!(manager.current_hash().await, "H1");
+    assert!(played.try_recv().is_err());
+    assert!(manager.get_sync_error().await.is_none());
+    advance(PLAYLIST_RETRY_INTERVAL).await;
+    assert!(
+        time::timeout(Duration::from_millis(100), room.http.recv())
+            .await
+            .is_err()
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn manual_failure_returns_after_one_request_and_leaves_background_errors_alone() {
+    let (manager, mut room) = room().await;
+    manager.sync_error.lock().await.message = Some("后台同步失败".into());
+    let refresh = manager.refresh_playlist(|_| async {});
+    let (result, ()) = tokio::join!(
+        time::timeout(Duration::from_secs(2), refresh),
+        room.reply(503, "")
+    );
+    assert!(result.unwrap().unwrap_err().contains("503"));
+    assert!(room.http.try_recv().is_err());
+    assert_eq!(
+        manager.get_sync_error().await.as_deref(),
+        Some("后台同步失败")
+    );
+}
+
+#[tokio::test]
+async fn completed_and_cancelled_refreshes_do_not_interrupt_a_later_sync() {
+    let (manager, mut room) = room().await;
+    let (result, ()) = tokio::join!(
+        manager.refresh_playlist(|_| async {}),
+        room.reply(200, r#"{"changed":false}"#)
+    );
+    result.unwrap();
+    {
+        let _lock = manager.last_handled_song.lock().await;
+        let refresh = manager.refresh_playlist(|_| async {});
+        tokio::pin!(refresh);
+        assert!(futures_util::poll!(refresh.as_mut()).is_pending());
+    }
+    let (result, ()) = tokio::join!(
+        manager.sync_playlist_from(|_| async {}, SyncTrigger::Periodic),
+        room.reply(
+            200,
+            r#"{"changed":true,"hash":"H1","list":{"singing":null}}"#
+        )
+    );
+    result.unwrap();
+    assert_eq!(manager.current_hash().await, "H1");
 }

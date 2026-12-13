@@ -721,3 +721,55 @@ async fn room_confirming_the_song_already_playing_does_not_recast() {
         .expect("等待房间确认超时");
     assert!(caster.songs.lock().await.is_empty());
 }
+
+#[tokio::test]
+async fn refresh_returns_while_the_new_song_is_still_starting() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let caster = Arc::new(TestCaster::new(true, false));
+    let mut ctx = context(caster.clone());
+    Arc::get_mut(&mut ctx).unwrap().playlist_manager = crate::playlist::PlaylistManager::new(
+        &format!("http://{}", listener.local_addr().unwrap()),
+        "test".into(),
+    );
+    ctx.playlist_manager
+        .progress_gate
+        .lock()
+        .await
+        .update_song(Some("A".into()), Some("A".into()));
+    let reply = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut lines = BufReader::new(&mut stream).lines();
+        assert!(
+            lines
+                .next_line()
+                .await
+                .unwrap()
+                .unwrap()
+                .starts_with("GET /api/songListInfo?")
+        );
+        while !lines.next_line().await.unwrap().unwrap().is_empty() {}
+        let body = r#"{"changed":true,"hash":"H1","list":{"singing":{"id":"B","url":"B"}}}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+    };
+    // 设备一直不确认播放，刷新仍要返回，并把起播交给会话任务。
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(ctx.refresh_playlist(), reply)
+    })
+    .await
+    .expect("刷新歌单超时");
+    result.unwrap();
+    assert_eq!(
+        ctx.playlist_manager.get_song_id().await.as_deref(),
+        Some("B")
+    );
+    wait_for_start(&caster).await;
+    assert_eq!(*caster.songs.lock().await, ["B"]);
+    caster.reply.notify_one();
+    ctx.stop_tasks();
+}

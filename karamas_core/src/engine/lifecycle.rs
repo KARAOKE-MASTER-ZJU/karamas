@@ -1,6 +1,6 @@
 use super::{
     monitor::start_monitor,
-    playback::update_playback,
+    playback::dispatch_playback,
     remote::{self, RemoteClient, RemoteIdentity},
     state::{ENGINE_STATE, EngineContext},
 };
@@ -173,9 +173,7 @@ pub async fn connect_room(
             let session = session.clone();
             Box::pin(async move {
                 let Some(ctx) = session.upgrade() else { return };
-                // 歌单同步继续接收换歌通知，不等设备完成起播。
-                let session = ctx.clone();
-                let _ = ctx.spawn_task(async move { update_playback(&session, video_url).await });
+                dispatch_playback(&ctx, video_url);
             })
         },
         remote_sync,

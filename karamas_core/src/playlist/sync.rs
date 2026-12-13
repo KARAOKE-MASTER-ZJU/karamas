@@ -37,16 +37,34 @@ pub(super) struct SyncError {
 
 #[derive(Clone, Copy)]
 enum SyncTrigger {
+    Manual,
     Direct { report_error: bool },
     Connection,
     Wake,
     Periodic,
 }
 
-/// 已发出的 HTTP 即使被摘要接替，也算执行过本轮保活。
+/// 等待锁的任务被取消时也要撤销登记，避免下次后台同步无故中止。
+struct ManualWaiter<'a>(&'a watch::Sender<usize>);
+
+impl<'a> ManualWaiter<'a> {
+    fn new(waiters: &'a watch::Sender<usize>) -> Self {
+        waiters.send_modify(|count| *count += 1);
+        Self(waiters)
+    }
+}
+
+impl Drop for ManualWaiter<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count -= 1);
+    }
+}
+
+/// 后台 HTTP 被摘要或手动刷新接替，也按正常周期安排下一次保活。
 enum HttpCycle {
     SummaryOnly,
     Started,
+    Interrupted,
 }
 
 /// 遥控接入点：注册帧随连接发送，命令读入后交给引擎，状态帧写回连接。
@@ -86,6 +104,17 @@ impl PlaylistManager {
         }
     }
 
+    /// 手动刷新只请求一次，失败由调用方提示。
+    pub(crate) async fn refresh_playlist<F, Fut>(&self, f_on_update: F) -> Result<(), String>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        self.sync_playlist_from(f_on_update, SyncTrigger::Manual)
+            .await
+            .map(|_| ())
+    }
+
     /// 同步一次歌单；当前歌曲变化且有 URL 时回调，无 URL 时保持播放。
     pub(crate) async fn sync_playlist<F, Fut>(
         &self,
@@ -111,8 +140,15 @@ impl PlaylistManager {
         Fut: Future<Output = ()>,
     {
         // 手动刷新与后台同步串行，共用同一份已处理歌曲记录。
-        let mut last_handled_song = self.last_handled_song.lock().await;
+        let mut last_handled_song = {
+            let _waiter = matches!(trigger, SyncTrigger::Manual)
+                .then(|| ManualWaiter::new(&self.manual_waiters));
+            self.last_handled_song.lock().await
+        };
         let (update, cycle) = self.next_update(trigger).await?;
+        if matches!(cycle, HttpCycle::Interrupted) {
+            return Ok(cycle);
+        }
         let song = self.apply_playlist(update).await;
         *self.sync_error.lock().await = SyncError::default();
         if song != *last_handled_song {
@@ -179,31 +215,32 @@ impl PlaylistManager {
         &self,
         trigger: SyncTrigger,
     ) -> Result<(Option<PlaylistSummary>, HttpCycle), String> {
+        if matches!(trigger, SyncTrigger::Manual) {
+            let update = self
+                .fetch_playlist()
+                .await
+                .map_err(|error| format!("拉取歌单失败：{error}"))?;
+            return Ok((update, HttpCycle::Started));
+        }
         if matches!(trigger, SyncTrigger::Wake)
             && let Some(summary) = self.pending_summary.lock().await.take()
         {
             return Ok((self.changed_summary(summary).await, HttpCycle::SummaryOnly));
         }
 
+        // 只取消后台读取和重试等待。进入状态更新后，手动刷新仍需等本轮完成。
+        let mut manual_rx = self.manual_waiters.subscribe();
         let request = self.fetch_with_retry(trigger);
-        if matches!(trigger, SyncTrigger::Direct { .. }) {
-            // 手动刷新和独立轮询不消费 WS 同步循环的通知。
-            return Ok((request.await?, HttpCycle::Started));
-        }
-
-        // 只允许摘要接替在途的后台读取，不中断状态更新和起播回调。
         tokio::pin!(request);
         let mut refresh_again = false;
         loop {
             tokio::select! {
                 biased;
-                _ = self.sync_wakeup.notified() => {
-                    if let Some(summary) = self.pending_summary.lock().await.take() {
-                        return Ok((self.changed_summary(summary).await, HttpCycle::Started));
-                    }
-                    // 没有摘要的通知仍需 HTTP。保留一次刷新，不反复取消在途请求。
-                    refresh_again = true;
+                _ = manual_rx.wait_for(|&count| count > 0) => {
+                    return Ok((None, HttpCycle::Interrupted));
                 }
+                // 独立轮询只在自己的定时循环中消费唤醒通知。
+                _ = self.sync_wakeup.notified(), if !matches!(trigger, SyncTrigger::Direct { .. }) => {}
                 result = &mut request => {
                     if refresh_again {
                         self.sync_wakeup.notify_one();
@@ -211,6 +248,11 @@ impl PlaylistManager {
                     return Ok((result?, HttpCycle::Started));
                 }
             }
+            if let Some(summary) = self.pending_summary.lock().await.take() {
+                return Ok((self.changed_summary(summary).await, HttpCycle::Started));
+            }
+            // 没有摘要的通知仍需 HTTP。保留一次刷新，不反复取消在途请求。
+            refresh_again = true;
         }
     }
 

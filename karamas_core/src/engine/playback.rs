@@ -12,9 +12,8 @@ impl EngineContext {
     pub async fn refresh_playlist(self: &Arc<Self>) -> Result<(), CoreError> {
         let ctx = self.clone();
         self.spawn_task(async move {
-            // 手动刷新由调用方显示错误，避免同时触发后台提示。
             ctx.playlist_manager
-                .sync_playlist(|url| update_playback(&ctx, url), false)
+                .refresh_playlist(async |url| dispatch_playback(&ctx, url))
                 .await
         })?
         .await
@@ -47,7 +46,13 @@ enum PlaybackRequest {
     Recast,
 }
 
-pub(super) async fn update_playback(ctx: &Arc<EngineContext>, video_url: String) {
+/// 歌单更新只派发起播，不等待媒体准备和设备响应。退房时由会话统一取消。
+pub(super) fn dispatch_playback(ctx: &Arc<EngineContext>, video_url: String) {
+    let session = ctx.clone();
+    let _ = ctx.spawn_task(async move { update_playback(&session, video_url).await });
+}
+
+async fn update_playback(ctx: &Arc<EngineContext>, video_url: String) {
     run_playback(ctx, PlaybackRequest::Song(video_url)).await;
 }
 
@@ -236,10 +241,7 @@ pub(super) async fn sample_progress(ctx: &Arc<EngineContext>) -> (i32, i32) {
                     &ctx.rt,
                 );
                 gate.switch_to(Some(&next));
-                let session = ctx.clone();
-                let _ = ctx.spawn_task(async move {
-                    update_playback(&session, next.url).await;
-                });
+                dispatch_playback(ctx, next.url);
             }
             None => gate.auto_next.start_request(manager.clone(), hash, &ctx.rt),
         }
