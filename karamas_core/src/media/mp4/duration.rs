@@ -59,27 +59,3 @@ pub async fn get_mp4_duration(url: &str) -> Result<Duration> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::sources::bilibili::get_bilibili_direct_link;
-
-    #[tokio::test]
-    #[ignore = "requires public Bilibili access"]
-    async fn test_get_duration_from_bilibili() {
-        let bv_id = "BV1DWrABZEPi";
-
-        println!("正在为 {} 获取直链...", bv_id);
-        let direct_link = get_bilibili_direct_link(bv_id, None)
-            .await
-            .expect("获取直链失败");
-
-        println!("获取到直链: {}", direct_link);
-
-        let duration = get_mp4_duration(&direct_link).await.expect("解析时长失败");
-
-        println!("解析成功！视频时长为: {:?}", duration);
-        assert!(duration.as_secs() > 0, "解析出的时长为 0");
-    }
-}

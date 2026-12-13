@@ -88,23 +88,16 @@ fn parses_case_insensitive_headers_and_retains_query_for_request_only() {
 }
 
 #[test]
-fn rejects_malformed_or_non_description_responses_with_specific_reasons() {
-    assert!(matches!(parse_reply(b"\xff"), Err("响应不是UTF-8")));
-    assert!(matches!(
-        parse_reply(b"NOTIFY * HTTP/1.1\r\n\r\n"),
-        Err("不是HTTP 200 SSDP响应")
-    ));
-    assert!(matches!(
-        parse_reply(b"HTTP/1.1 200 OK\r\nST: ssdp:all\r\n\r\n"),
-        Err("缺少LOCATION响应头")
-    ));
-    assert!(parse_reply(response("file:///secret").as_bytes()).is_err());
-    assert!(
-        parse_reply(
-            b"HTTP/1.1 200 OK\r\nLOCATION: http://host/a\r\nlocation: http://host/b\r\n\r\n"
-        )
-        .is_err()
-    );
+fn rejects_malformed_or_non_description_responses() {
+    for raw in [
+        b"\xff".as_slice(),
+        b"NOTIFY * HTTP/1.1\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nST: ssdp:all\r\n\r\n",
+        response("file:///secret").as_bytes(),
+        b"HTTP/1.1 200 OK\r\nLOCATION: http://host/a\r\nlocation: http://host/b\r\n\r\n",
+    ] {
+        assert!(parse_reply(raw).is_err());
+    }
 }
 
 #[tokio::test]

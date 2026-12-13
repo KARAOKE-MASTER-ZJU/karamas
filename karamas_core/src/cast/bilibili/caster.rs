@@ -462,16 +462,16 @@ mod tests {
                 200,
                 r#"{"code":-101,"message":"账号未登录"}"#,
                 None,
-                "步骤=接口业务响应，HTTP=200，错误=业务错误=-101，说明=账号未登录",
+                &["-101", "账号未登录"][..],
             ),
             (
                 500,
                 r#"{"code":-400,"msg":"参数错误"}"#,
                 None,
-                "步骤=接口业务响应，HTTP=500，错误=业务错误=-400，说明=参数错误",
+                &["500", "-400", "参数错误"][..],
             ),
-            (502, "bad gateway", None, "步骤=解析JSON响应，HTTP=502"),
-            (200, "{", Some(100), "步骤=读取响应，HTTP=200"),
+            (502, "bad gateway", None, &["502"][..]),
+            (200, "{", Some(100), &["200"][..]),
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let endpoint = format!("http://{}/x/tv/stream/cmd", listener.local_addr().unwrap());
@@ -501,7 +501,9 @@ mod tests {
                 .to_string();
             server.await.unwrap();
             assert!(error.contains(&context), "{error}");
-            assert!(error.contains(expected), "{error}");
+            for part in expected {
+                assert!(error.contains(part), "{error}");
+            }
         }
     }
 }

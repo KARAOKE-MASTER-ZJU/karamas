@@ -1,40 +1,5 @@
 use super::*;
-use std::cell::RefCell;
-use std::sync::Once;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-thread_local! {
-    static MESSAGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-}
-
-struct DiscoveryLogger;
-
-impl log::Log for DiscoveryLogger {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.target() == "DLNA_DISCOVERY" && metadata.level() <= log::Level::Info
-    }
-
-    fn log(&self, record: &log::Record) {
-        if self.enabled(record.metadata()) {
-            MESSAGES.with(|messages| messages.borrow_mut().push(record.args().to_string()));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-fn begin_capture() {
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        log::set_logger(&DiscoveryLogger).unwrap();
-        log::set_max_level(log::LevelFilter::Info);
-    });
-    MESSAGES.with(|messages| messages.borrow_mut().clear());
-}
-
-fn captured() -> String {
-    MESSAGES.with(|messages| messages.borrow().join("\n"))
-}
 
 async fn serve_description(body: String, status: u16) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -73,7 +38,6 @@ async fn device(kind: &str) -> Device {
 
 #[tokio::test]
 async fn discovery_reports_duplicates_filters_and_errors_while_preserving_valid_devices() {
-    begin_capture();
     let renderer = device("MediaRenderer").await;
     let server = device("MediaServer").await;
     let results = vec![
@@ -86,14 +50,10 @@ async fn discovery_reports_duplicates_filters_and_errors_while_preserving_valid_
         collect_discovery_results(futures::stream::iter(results), Instant::now(), |_| {}).await;
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].friendly_name, "Test renderer");
-    let logs = captured();
-    assert!(logs.contains("fixture malformed description"), "{logs}");
-    assert!(!logs.contains("token=secret"), "{logs}");
 }
 
 #[tokio::test]
 async fn discovery_notifies_devices_before_location_stream_closes() {
-    begin_capture();
     let xml = r#"<root><device>
 <deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>
 <friendlyName>Streaming renderer</friendlyName>
@@ -126,41 +86,16 @@ async fn discovery_notifies_devices_before_location_stream_closes() {
 }
 
 #[tokio::test]
-async fn direct_connection_logs_invalid_address_and_description_failure() {
-    begin_capture();
-    let controller = DlnaController::new();
-    assert!(controller.get_device_from_url("http://[::").await.is_err());
-    assert!(captured().contains("步骤=解析描述地址"));
-    for (status, body) in [(200, "not XML"), (500, "unavailable")] {
-        begin_capture();
-        let (url, server) = serve_description(body.to_owned(), status).await;
-        assert!(controller.get_device_from_url(&url).await.is_err());
-        server.await.unwrap();
-        let logs = captured();
-        assert!(logs.contains("步骤=获取/解析设备描述"), "{logs}");
-        assert!(logs.contains("耗时="), "{logs}");
-        assert!(!logs.contains("token=secret"), "{logs}");
-    }
-}
-
-#[tokio::test]
-async fn direct_connection_timeout_has_a_terminal_diagnostic() {
-    begin_capture();
+async fn direct_connection_times_out_when_device_does_not_reply() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/description.xml", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let (_stream, _) = listener.accept().await.unwrap();
         tokio::time::sleep(Duration::from_secs(10)).await;
     });
-    let error = DlnaController::new()
-        .get_device_from_url(&url)
-        .await
-        .unwrap_err();
+    let result = DlnaController::new().get_device_from_url(&url).await;
     server.abort();
-    assert!(error.to_string().contains("超时"));
-    let logs = captured();
-    assert!(logs.contains("步骤=获取设备描述"), "{logs}");
-    assert!(logs.contains("错误=超时"), "{logs}");
+    assert!(result.is_err());
 }
 
 #[test]

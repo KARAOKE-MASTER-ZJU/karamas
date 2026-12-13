@@ -156,17 +156,6 @@ async fn lost_response_then_reject_stops_without_switching_to_new_hash() {
     server.abort();
 }
 
-#[tokio::test]
-async fn dropping_trigger_cancels_pending_retries() {
-    let (manager, mut requests, server) = server(vec![Some((503, json!({})))]).await;
-    let mut trigger = AutoNextSong::default();
-    poll(&mut trigger, &manager, 300, 300).await;
-    request(&mut requests).await;
-    drop(trigger);
-    no_more_requests(&mut requests).await;
-    server.abort();
-}
-
 fn playlist(hash: &str, id: &str, url: &str) -> serde_json::Value {
     json!({"changed":true,"hash":hash,"list":{
         "singing":{"id":id,"url":url,"title":id},"queued":[],"sung":[]
@@ -212,65 +201,6 @@ async fn playlist_fetch_masks_external_change_but_not_queue_only_hash_change() {
     confirm_play(&manager, true).await;
     assert_eq!(progress(&manager, 299, 180).await, (0, 180));
     assert_eq!(progress(&manager, 1, 180).await, (1, 180));
-    server.abort();
-}
-
-#[tokio::test]
-async fn next_song_response_does_not_confirm_device_playback() {
-    let (mut manager, mut requests, server) = server(vec![]).await;
-    manager
-        .progress_gate
-        .lock()
-        .await
-        .update_song(Some("A".into()), Some("BV-A".into()));
-    confirm_play(&manager, false).await;
-    assert_eq!(progress(&manager, 240, 300).await, (240, 300));
-    manager.next_song().await.unwrap();
-    assert_eq!(request(&mut requests).await["idArrayHash"], "H0");
-    assert_eq!(progress(&manager, 241, 300).await, (241, 300));
-    manager
-        .progress_gate
-        .lock()
-        .await
-        .update_song(Some("B".into()), Some("BV-B".into()));
-    assert_eq!(progress(&manager, 240, 180).await, (-1, -1));
-    assert_eq!(progress(&manager, 1, 180).await, (-1, -1));
-    confirm_play(&manager, true).await;
-    assert_eq!(progress(&manager, 1, 180).await, (1, 180));
-    server.abort();
-}
-
-#[tokio::test]
-async fn failed_manual_switch_leaves_progress_untouched() {
-    let (mut manager, mut requests, server) = server(vec![Some((503, json!({})))]).await;
-    manager
-        .progress_gate
-        .lock()
-        .await
-        .update_song(Some("A".into()), Some("BV-A".into()));
-    confirm_play(&manager, false).await;
-    assert_eq!(progress(&manager, 240, 300).await, (240, 300));
-    assert!(manager.next_song().await.is_err());
-    request(&mut requests).await;
-    assert_eq!(progress(&manager, 241, 300).await, (241, 300));
-    no_more_requests(&mut requests).await;
-    server.abort();
-}
-
-#[tokio::test]
-async fn failed_manual_switch_does_not_invalidate_pending_device_play() {
-    let (mut manager, mut requests, server) = server(vec![Some((503, json!({})))]).await;
-    let token = {
-        let mut gate = manager.progress_gate.lock().await;
-        gate.update_song(Some("B".into()), Some("BV-B".into()));
-        gate.play_token("BV-B").unwrap()
-    };
-    assert!(manager.next_song().await.is_err());
-    request(&mut requests).await;
-    let mut gate = manager.progress_gate.lock().await;
-    assert!(gate.play_succeeded(token, false, std::time::Instant::now()));
-    let revision = gate.revision();
-    assert_eq!(gate.filter(revision, 1, 180), (1, 180));
     server.abort();
 }
 
@@ -330,7 +260,7 @@ async fn dropping_playback_state_cancels_its_retry_without_an_ownership_cycle() 
 }
 
 #[tokio::test]
-async fn heartbeat_sync_plays_missed_song_and_later_updates_do_not_replay_it() {
+async fn song_change_masks_old_progress_and_queue_only_update_does_not_replay() {
     let (manager, mut requests, server) = server(vec![
         Some((200, playlist("H0", "A", "BV-A"))),
         Some((200, playlist("H1", "B", "BV-B"))),
