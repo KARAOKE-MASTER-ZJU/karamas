@@ -86,6 +86,36 @@ pub async fn list_playback_displays<R: tauri::Runtime>(
     }
 }
 
+// Windows 使用虚拟桌面的物理像素。macOS 和 Linux 要按目标屏的缩放换算，
+// 否则 tao 会用窗口当前所在屏幕的缩放解释传入的物理坐标和尺寸。
+#[cfg(desktop)]
+pub(super) fn window_position(
+    monitor: &tauri::window::Monitor,
+    position: tauri::PhysicalPosition<i32>,
+) -> tauri::Position {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = monitor;
+        position.into()
+    }
+    #[cfg(not(target_os = "windows"))]
+    position.to_logical::<f64>(monitor.scale_factor()).into()
+}
+
+#[cfg(desktop)]
+pub(super) fn window_size(
+    monitor: &tauri::window::Monitor,
+    size: tauri::PhysicalSize<u32>,
+) -> tauri::Size {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = monitor;
+        size.into()
+    }
+    #[cfg(not(target_os = "windows"))]
+    size.to_logical::<f64>(monitor.scale_factor()).into()
+}
+
 #[cfg(desktop)]
 fn readable_name(name: &str) -> String {
     if let Some(number) = name.strip_prefix(r"\\.\DISPLAY")

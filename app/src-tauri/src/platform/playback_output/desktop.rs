@@ -2,7 +2,28 @@ use super::{
     OutputTarget, OutputView, PlaybackOutputState, prepare, publish, wait_ready, window_error,
 };
 use crate::error::{CommandError, CommandResult};
-use tauri::{Manager, PhysicalPosition};
+use crate::platform::displays;
+use tauri::{Manager, PhysicalPosition, Runtime, Window, window::Monitor};
+
+#[cfg(target_os = "macos")]
+use super::macos::set_fullscreen;
+
+#[cfg(not(target_os = "macos"))]
+async fn set_fullscreen<R: Runtime>(window: &Window<R>, enter: bool) -> CommandResult<()> {
+    window.set_fullscreen(enter).map_err(window_error)
+}
+
+fn fullscreen_on<R: Runtime>(window: &Window<R>, target: &Monitor) -> CommandResult<bool> {
+    Ok(window.is_fullscreen().map_err(window_error)?
+        && window
+            .current_monitor()
+            .map_err(window_error)?
+            .is_some_and(|current| {
+                current.name() == target.name()
+                    && current.position() == target.position()
+                    && current.size() == target.size()
+            }))
+}
 
 fn output_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> CommandResult<tauri::Window<R>> {
     if let Some(window) = app.get_window("playback") {
@@ -84,15 +105,12 @@ async fn move_document<R: tauri::Runtime>(
         .map_err(|_| CommandError::new("WINDOW_CLOSED", "播放窗口已关闭。"))?
 }
 
-fn display<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    id: &str,
-) -> CommandResult<tauri::window::Monitor> {
+fn display<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: &str) -> CommandResult<Monitor> {
     app.available_monitors()
         .map_err(window_error)?
         .into_iter()
         .enumerate()
-        .find(|(index, monitor)| crate::platform::displays::monitor_id(*index, monitor) == id)
+        .find(|(index, monitor)| displays::monitor_id(*index, monitor) == id)
         .map(|(_, monitor)| monitor)
         .ok_or_else(|| CommandError::new("DISPLAY_UNAVAILABLE", "所选屏幕已变化，请刷新屏幕列表。"))
 }
@@ -149,20 +167,43 @@ pub(super) async fn set_output<R: tauri::Runtime>(
             controller.show().map_err(window_error)?;
         }
     }
-    output.set_fullscreen(false).map_err(window_error)?;
-    if let Some(monitor) = monitor {
-        output
-            .set_position(*monitor.position())
-            .map_err(window_error)?;
-        output.show().map_err(window_error)?;
-        output.set_fullscreen(true).map_err(window_error)?;
-    } else {
+    let same_screen = match &monitor {
+        Some(target) => fullscreen_on(&output, target)?,
+        None => false,
+    };
+    if !same_screen {
+        set_fullscreen(&output, false).await?;
+        if let Some(target) = &monitor {
+            output
+                .set_position(displays::window_position(target, *target.position()))
+                .map_err(window_error)?;
+        }
         output.show().map_err(window_error)?;
     }
-    output
-        .unminimize()
-        .and_then(|_| output.set_focus())
-        .map_err(window_error)
+    output.unminimize().map_err(window_error)?;
+    if monitor.is_some() && !same_screen {
+        set_fullscreen(&output, true).await?;
+    }
+    output.set_focus().map_err(window_error)?;
+
+    // 只有 macOS 等到了系统的完成通知，其他平台此时可能仍在处理请求。
+    #[cfg(target_os = "macos")]
+    match &monitor {
+        Some(target) if !fullscreen_on(&output, target)? => {
+            return Err(CommandError::new(
+                "PLAYBACK_WINDOW",
+                "未能在所选屏幕全屏播放，请重试。",
+            ));
+        }
+        None if output.is_fullscreen().map_err(window_error)? => {
+            return Err(CommandError::new(
+                "PLAYBACK_WINDOW",
+                "播放窗口未能退出全屏，请重试。",
+            ));
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 pub(super) fn on_window_event<R: tauri::Runtime>(
@@ -205,30 +246,38 @@ pub(super) fn on_window_event<R: tauri::Runtime>(
     }
 }
 
-// 切换失败时，按 WebView 实际所在的窗口恢复界面状态。
-pub(super) fn recover<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    let detached = app
-        .get_webview("main")
-        .is_some_and(|document| document.window().label() == "playback");
-    if detached {
-        let current = super::view(app);
-        publish(
-            app,
-            OutputView {
-                target: if matches!(current.target, OutputTarget::Embedded) {
-                    OutputTarget::Window
-                } else {
-                    current.target.clone()
-                },
-                switching: false,
-            },
-        );
+async fn current_screen<R: Runtime>(window: &Window<R>) -> Option<OutputTarget> {
+    if !window.is_fullscreen().ok()? {
+        return None;
+    }
+    let monitor = window.current_monitor().ok()??;
+    let (index, display) = displays::list_playback_displays(window.app_handle().clone())
+        .await
+        .ok()?
+        .into_iter()
+        .enumerate()
+        .find(|(index, display)| {
+            display.id == displays::monitor_id(*index, &monitor)
+                && display.width == monitor.size().width
+                && display.height == monitor.size().height
+        })?;
+    Some(OutputTarget::Screen { display, index })
+}
+
+// 切换失败后，按播放文档的宿主窗口和实际全屏位置恢复界面。
+pub(super) async fn recover<R: Runtime>(app: &tauri::AppHandle<R>) -> OutputTarget {
+    let document = app.get_webview("main");
+    if let Some(output) = document
+        .map(|view| view.window())
+        .filter(|w| w.label() == "playback")
+    {
         if let Some(controller) = app.get_webview("playback-controller") {
             let _ = controller.show();
         }
-        if let Some(output) = app.get_window("playback") {
-            let _ = output.show();
-        }
+        let _ = output.show();
+        current_screen(&output)
+            .await
+            .unwrap_or(OutputTarget::Window)
     } else {
         if let Some(controller) = app.get_webview("playback-controller") {
             let _ = controller.close();
@@ -236,12 +285,6 @@ pub(super) fn recover<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         if let Some(output) = app.get_window("playback") {
             let _ = output.destroy();
         }
-        publish(
-            app,
-            OutputView {
-                target: OutputTarget::Embedded,
-                switching: false,
-            },
-        );
+        OutputTarget::Embedded
     }
 }

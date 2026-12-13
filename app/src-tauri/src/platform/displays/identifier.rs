@@ -22,6 +22,8 @@ fn create_identifier<R: tauri::Runtime>(
         area.position.x + margin.min(area.size.width.saturating_sub(size.width)) as i32,
         area.position.y + margin.min(area.size.height.saturating_sub(size.height)) as i32,
     );
+    let size = super::window_size(monitor, size);
+    let position = super::window_position(monitor, position);
     tauri::WebviewWindowBuilder::new(
         app,
         format!("screen-identifier-{number}"),

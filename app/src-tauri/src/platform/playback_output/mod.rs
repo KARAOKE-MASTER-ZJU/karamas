@@ -9,6 +9,8 @@ use tokio::sync::oneshot;
 
 #[cfg(desktop)]
 mod desktop;
+#[cfg(target_os = "macos")]
+mod macos;
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -201,16 +203,20 @@ pub async fn set_output<R: tauri::Runtime>(
         result.map(|_| target)
     }
     .await;
-    #[cfg(desktop)]
-    if result.is_err() {
-        desktop::recover(app);
-    }
-    let mut next = view(app);
-    if let Ok(target) = &result {
-        next.target = target.clone();
-    }
-    next.switching = false;
-    publish(app, next);
+    let target = match &result {
+        Ok(target) => target.clone(),
+        #[cfg(desktop)]
+        Err(_) => desktop::recover(app).await,
+        #[cfg(not(desktop))]
+        Err(_) => view(app).target,
+    };
+    publish(
+        app,
+        OutputView {
+            target,
+            switching: false,
+        },
+    );
     result.map(|_| ())
 }
 
