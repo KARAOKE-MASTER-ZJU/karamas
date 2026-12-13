@@ -14,11 +14,31 @@ fn bili_api_client() -> &'static Client {
     static CLIENT: OnceLock<Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         Client::builder()
+            // HTTP/2 超时只取消当前流，后续请求仍会复用失效的连接；HTTP/1.1 超时即丢弃连接。
+            .http1_only()
             .timeout(crate::config::API_TIMEOUT)
+            .pool_idle_timeout(crate::config::API_POOL_IDLE_TIMEOUT)
             .user_agent("Mozilla/5.0")
             .build()
             .expect("创建 B站 API 客户端失败")
     })
+}
+
+/// 列出请求失败的类型和完整错误链，区分超时、建连失败和断连。签名参数在地址里，先去掉地址。
+fn request_error(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    let mut causes = vec![error.to_string()];
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        causes.push(cause.to_string());
+        source = cause.source();
+    }
+    format!(
+        "is_timeout={}，is_connect={}，错误链={}",
+        error.is_timeout(),
+        error.is_connect(),
+        causes.join(" -> ")
+    )
 }
 
 // 新算法 (2020-03+): https://socialsisteryi.github.io/bilibili-API-collect/docs/misc/bvid_desc.html
@@ -54,12 +74,12 @@ pub async fn get_bilibili_cover(video: &str) -> Result<String, String> {
         .header("Referer", "https://www.bilibili.com/")
         .send()
         .await
-        .map_err(|e| format!("获取封面失败：{e}"))?
+        .map_err(|e| format!("获取封面失败：{}", request_error(e)))?
         .error_for_status()
-        .map_err(|e| format!("获取封面失败：{e}"))?
+        .map_err(|e| format!("获取封面失败：{}", request_error(e)))?
         .json()
         .await
-        .map_err(|e| format!("解析封面响应失败：{e}"))?;
+        .map_err(|e| format!("解析封面响应失败：{}", request_error(e)))?;
     if json["code"].as_i64() != Some(0) {
         return Err(format!(
             "获取封面失败：{} ({})",
@@ -99,12 +119,12 @@ pub async fn get_bilibili_parts(bvid: &str) -> Result<Vec<BilibiliPart>, String>
         .header("Referer", "https://www.bilibili.com/")
         .send()
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("获取分 P 信息失败：{}", request_error(e)))?
         .error_for_status()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("获取分 P 信息失败：{}", request_error(e)))?
         .json()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("解析分 P 信息失败：{}", request_error(e)))?;
     if json["code"].as_i64() != Some(0) {
         return Err(format!(
             "B站 API 错误: {} ({})",
@@ -176,12 +196,12 @@ pub async fn get_bilibili_qualities(video: &str) -> Result<Vec<BilibiliQuality>,
         .header("Referer", format!("https://www.bilibili.com/video/{bvid}"))
         .send()
         .await
-        .map_err(|e| format!("获取清晰度失败：{e}"))?
+        .map_err(|e| format!("获取清晰度失败：{}", request_error(e)))?
         .error_for_status()
-        .map_err(|e| format!("获取清晰度失败：{e}"))?
+        .map_err(|e| format!("获取清晰度失败：{}", request_error(e)))?
         .json::<Value>()
         .await
-        .map_err(|e| format!("解析清晰度响应失败：{e}"))?;
+        .map_err(|e| format!("解析清晰度响应失败：{}", request_error(e)))?;
     parse_bilibili_qualities(&json)
 }
 

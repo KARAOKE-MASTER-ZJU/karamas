@@ -70,7 +70,10 @@ pub(super) fn bili_client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .user_agent(UA)
+            // HTTP/2 超时只取消当前流，后续请求仍会复用失效的连接；HTTP/1.1 超时即丢弃连接。
+            .http1_only()
             .timeout(crate::config::API_TIMEOUT)
+            .pool_idle_timeout(crate::config::API_POOL_IDLE_TIMEOUT)
             .build()
             .expect("reqwest client")
     })

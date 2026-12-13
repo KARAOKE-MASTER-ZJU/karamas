@@ -163,12 +163,12 @@ pub(super) async fn request_playurl(
         .header("Referer", format!("https://www.bilibili.com/video/{bvid}"))
         .send()
         .await
-        .map_err(|error| format!("获取播放信息失败：{}", error.without_url()))?
+        .map_err(|error| format!("获取播放信息失败：{}", super::request_error(error)))?
         .error_for_status()
-        .map_err(|error| format!("获取播放信息失败：{}", error.without_url()))?
+        .map_err(|error| format!("获取播放信息失败：{}", super::request_error(error)))?
         .json::<Value>()
         .await
-        .map_err(|error| format!("解析播放信息失败：{}", error.without_url()))?;
+        .map_err(|error| format!("解析播放信息失败：{}", super::request_error(error)))?;
     if json["code"].as_i64() != Some(0) || !json["data"].is_object() {
         return Err(format!(
             "获取播放信息失败：{} ({})",

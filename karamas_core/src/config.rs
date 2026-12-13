@@ -6,6 +6,9 @@ pub const SOAP_TIMEOUT: Duration = Duration::from_secs(3);
 /// B 站 API 请求超时。
 pub const API_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// B 站 API 连接在连接池中的最长空闲时间，空闲更久的连接可能已被网络悄悄断开。
+pub(crate) const API_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// 点歌台 HTTP 连接超时。
 pub(crate) const PLAYLIST_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
