@@ -123,13 +123,13 @@ fn soap_request_failure(
     url: &str,
     stage: &str,
     detail: impl std::fmt::Display,
-) -> rupnp::Error {
+) -> std::io::Error {
     let message = format!(
         "[DLNA] {}失败：步骤={}，端点={}，{}",
         action, stage, url, detail
     );
     log::warn!("{}", message);
-    rupnp::Error::invalid_response(std::io::Error::other(message))
+    std::io::Error::other(message)
 }
 
 /// 用全局共享 client（连接池复用 + 统一超时）发送一次 SOAP 请求到指定 URL。
@@ -153,7 +153,8 @@ async fn send_soap_shared(
 
     let uri: Uri = final_url
         .parse()
-        .map_err(|error| soap_request_failure(action, final_url, "解析端点", format!("{error}")))?;
+        .map_err(|error| soap_request_failure(action, final_url, "解析端点", error))
+        .map_err(rupnp::Error::invalid_response)?;
     let soap_action = HeaderValue::from_str(&soap_action_header)
         .map_err(|_| rupnp::Error::ParseError("SOAPAction header非法"))?;
     let body = Bytes::from(body);
@@ -183,7 +184,8 @@ async fn send_soap_shared(
             error.to_string()
         };
         soap_request_failure(action, final_url, "发送SOAP请求", detail)
-    })?;
+    })
+    .map_err(rupnp::Error::IO)?;
     let status = resp.status();
     let text = lan::http::body(resp, deadline)
         .await
@@ -195,17 +197,20 @@ async fn send_soap_shared(
                 "读取SOAP响应",
                 format!("HTTP={}，错误={}", status.as_u16(), error),
             )
-        })?;
+        })
+        .map_err(rupnp::Error::IO)?;
 
     if status.as_u16() == 200 {
-        let fields = parse_soap_response_fields(&text, action).map_err(|error| {
-            soap_request_failure(
-                action,
-                final_url,
-                "解析SOAP响应",
-                format!("HTTP=200，错误={}", error),
-            )
-        })?;
+        let fields = parse_soap_response_fields(&text, action)
+            .map_err(|error| {
+                soap_request_failure(
+                    action,
+                    final_url,
+                    "解析SOAP响应",
+                    format!("HTTP=200，错误={}", error),
+                )
+            })
+            .map_err(rupnp::Error::invalid_response)?;
         // 正常 SOAP 请求与响应明细仅在 trace 级别输出。
         log::trace!(
             "UPnP Action (shared) succeeded: action={}, url={}",
@@ -280,6 +285,8 @@ pub(super) async fn avtransport_action_compat(
         .await
         {
             Ok(response) => return Ok(response),
+            // 连不上设备或读响应失败时，换同一设备的控制路径没有帮助。
+            Err(error @ rupnp::Error::IO(_)) => return Err(error),
             Err(error) => {
                 first_failure = Some(error.to_string());
                 log::debug!(
@@ -351,6 +358,7 @@ pub(super) async fn avtransport_action_compat(
         .await
         {
             Ok(response) => return Ok(response),
+            Err(error @ rupnp::Error::IO(_)) => return Err(error),
             Err(e) => {
                 first_failure.get_or_insert_with(|| e.to_string());
                 log::debug!(

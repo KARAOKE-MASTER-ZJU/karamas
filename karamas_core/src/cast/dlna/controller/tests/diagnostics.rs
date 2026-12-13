@@ -163,15 +163,16 @@ async fn soap_errors_distinguish_sending_from_reading_response() {
     }
 }
 
-#[tokio::test]
-async fn fallback_preserves_primary_fault_in_final_error() {
-    let descriptor = r#"<root><device>
+const DESCRIPTOR: &str = r#"<root><device>
 <deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>
 <friendlyName>Diagnostics renderer</friendlyName><serviceList><service>
 <serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>
 <serviceId>urn:upnp-org:serviceId:AVTransport</serviceId>
 <SCPDURL>/service.xml</SCPDURL><controlURL>/actual/control</controlURL>
 <eventSubURL>/events</eventSubURL></service></serviceList></device></root>"#;
+
+#[tokio::test]
+async fn fallback_preserves_primary_fault_in_final_error() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}/", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
@@ -185,7 +186,7 @@ async fn fallback_preserves_primary_fault_in_final_error() {
                 .unwrap()
                 .to_owned();
             let response = if line.starts_with("GET ") {
-                http_response(200, descriptor)
+                http_response(200, DESCRIPTOR)
             } else if line.starts_with("POST /actual/control ") {
                 http_response(500, FAULT)
             } else {
@@ -222,4 +223,92 @@ async fn fallback_preserves_primary_fault_in_final_error() {
         "{error}"
     );
     assert!(!error.contains("响应体为空"), "{error}");
+}
+
+enum PrimaryReply {
+    Disconnect,
+    StalledBody,
+    Http(String),
+}
+
+// 设备描述与控制请求共用同一监听地址，记录实际收到的控制路径。
+async fn try_play(
+    primary: PrimaryReply,
+) -> (Result<HashMap<String, String>, rupnp::Error>, Vec<String>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri: Uri = format!("http://{}/", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        let mut stalled = Vec::new();
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut bytes = [0; 8192];
+            let size = stream.read(&mut bytes).await.unwrap();
+            let request = String::from_utf8_lossy(&bytes[..size]);
+            if request.starts_with("GET ") {
+                stream
+                    .write_all(http_response(200, DESCRIPTOR).as_bytes())
+                    .await
+                    .unwrap();
+                continue;
+            }
+            let path = request.split_whitespace().nth(1).unwrap();
+            tx.send(path.to_owned()).unwrap();
+            if path == "/actual/control" {
+                match &primary {
+                    PrimaryReply::Disconnect => continue,
+                    PrimaryReply::StalledBody => {
+                        stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n")
+                            .await
+                            .unwrap();
+                        stalled.push(stream);
+                    }
+                    PrimaryReply::Http(response) => {
+                        stream.write_all(response.as_bytes()).await.unwrap()
+                    }
+                }
+            } else {
+                let ok = r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:PlayResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"/></s:Body></s:Envelope>"#;
+                stream
+                    .write_all(http_response(200, ok).as_bytes())
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+    let device = Device::from_url(uri.clone()).await.unwrap();
+    let service = device
+        .services()
+        .iter()
+        .find(|s| *s.service_type() == AV_TRANSPORT)
+        .unwrap();
+    let result = avtransport_action_compat(service, &uri, "Play", "", false).await;
+    server.abort();
+    let mut paths = Vec::new();
+    while let Ok(path) = rx.try_recv() {
+        paths.push(path);
+    }
+    (result, paths)
+}
+
+#[tokio::test]
+async fn transport_failure_stops_trying_other_paths() {
+    for response in [PrimaryReply::Disconnect, PrimaryReply::StalledBody] {
+        let (result, paths) = try_play(response).await;
+        assert!(result.is_err());
+        assert_eq!(paths, ["/actual/control"]);
+    }
+}
+
+#[tokio::test]
+async fn wrong_endpoint_or_invalid_soap_still_uses_a_working_alternative() {
+    for response in [http_response(404, ""), http_response(200, "not XML")] {
+        let (result, paths) = try_play(PrimaryReply::Http(response)).await;
+        result.unwrap();
+        assert_eq!(paths.first().unwrap(), "/actual/control");
+        assert!(paths.iter().any(|path| path != "/actual/control"));
+    }
 }
