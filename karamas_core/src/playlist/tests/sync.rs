@@ -213,3 +213,221 @@ async fn manual_success_resets_the_periodic_failure_streak_and_clears_the_warnin
         assert!(manager.get_sync_error().await.is_none());
     }
 }
+
+fn update(hash: &str, singing: Value, next: Value) -> Value {
+    serde_json::json!({
+        "type": "UPDATE", "hash": hash,
+        "summary": {
+            "singing": singing, "next": next,
+            "queuedCount": if next.is_null() { 0 } else { 2 },
+            "sungCount": 4
+        }
+    })
+}
+
+#[tokio::test]
+async fn ws_summary_plays_without_http_and_pairs_the_next_song_with_its_hash() {
+    use tokio_tungstenite::{accept_hdr_async, tungstenite::handshake::server::Request};
+
+    let (manager, mut room) = room().await;
+    let (task, mut played) = start(&manager);
+    room.play("entry", &mut played).await;
+    let mut ws = accept_hdr_async(
+        receive(&mut room.ws).await,
+        |request: &Request, response| {
+            let query = request.uri().query().unwrap();
+            assert!(query.split('&').any(|p| p == "features=summary"));
+            Ok(response)
+        },
+    )
+    .await
+    .unwrap();
+    room.play("online", &mut played).await;
+
+    let msg = update(
+        "H1",
+        serde_json::json!({"id":"A","title":"当前歌曲","url":"BV-A","addedBy":"小明"}),
+        serde_json::json!({"id":"B","title":"下一首","url":"bilibili://video/BV1LS4MzKE8y?page=1"}),
+    );
+    ws.send(Message::Text(msg.to_string().into()))
+        .await
+        .unwrap();
+    assert_eq!(receive(&mut played).await, "BV-A");
+    assert_eq!(manager.get_song_title().await.as_deref(), Some("当前歌曲"));
+    assert_eq!(manager.get_song_added_by().await.as_deref(), Some("小明"));
+    assert_eq!(manager.get_queued_count().await, 2);
+    assert_eq!(manager.get_sung_count().await, 4);
+    let (next, hash) = manager.take_next_song().unwrap();
+    assert_eq!(next.url, "BV1LS4MzKE8y-page1");
+    let request = manager.switch_request(true, &hash).build().unwrap();
+    let body: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+    assert_eq!(body["idArrayHash"], msg["hash"]);
+    assert!(room.http.try_recv().is_err());
+    task.abort();
+}
+
+#[tokio::test]
+async fn summary_interrupts_an_inflight_fetch_and_clears_the_sync_error() {
+    let (manager, mut room) = room().await;
+    let (task, mut played) = start(&manager);
+    room.play("entry", &mut played).await;
+    let mut ws = accept_async(receive(&mut room.ws).await).await.unwrap();
+    // WS 连上后会再对齐歌单。保持这次 HTTP 请求挂起，观察通知能否独立切歌。
+    let _blocked = receive(&mut room.http).await;
+    manager.sync_error.lock().await.message = Some("上次同步失败".into());
+    let msg = update("H1", serde_json::json!({"id":"A","url":"A"}), Value::Null);
+    ws.send(Message::Text(msg.to_string().into()))
+        .await
+        .unwrap();
+    assert_eq!(receive(&mut played).await, "A");
+    assert!(manager.get_sync_error().await.is_none());
+    assert_eq!(manager.current_hash().await, "H1");
+    task.abort();
+}
+
+#[tokio::test]
+async fn hash_only_or_invalid_update_falls_back_to_http() {
+    let (manager, mut room) = room().await;
+    let (task, mut played) = start(&manager);
+    room.play("entry", &mut played).await;
+    let mut ws = accept_async(receive(&mut room.ws).await).await.unwrap();
+    room.play("online", &mut played).await;
+    for (id, msg) in [
+        (
+            "legacy",
+            serde_json::json!({"type":"UPDATE","hash":"legacy"}),
+        ),
+        (
+            "missing",
+            serde_json::json!({"type":"UPDATE","hash":"missing","summary":{"next":null,"queuedCount":0,"sungCount":0}}),
+        ),
+        (
+            "invalid",
+            update("invalid", serde_json::json!({"id":"A"}), Value::Null),
+        ),
+    ] {
+        let previous = manager.current_hash().await;
+        ws.send(Message::Text(msg.to_string().into()))
+            .await
+            .unwrap();
+        room.play(id, &mut played).await;
+        assert_ne!(previous, manager.current_hash().await);
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn latest_summary_can_restore_the_current_hash_or_clear_the_room() {
+    let (manager, mut room) = room().await;
+    let current = update(
+        "H0",
+        serde_json::json!({"id":"A","url":"A"}),
+        serde_json::json!({"id":"B","url":"B"}),
+    );
+    let skipped = update("H1", serde_json::json!({"id":"B","url":"B"}), Value::Null);
+    let empty = update("H2", Value::Null, Value::Null);
+    let mut played = Vec::new();
+    for batch in [vec![&current], vec![&skipped, &current], vec![&empty]] {
+        for message in batch {
+            manager.receive_update(message).await;
+        }
+        time::timeout(Duration::from_secs(2), async {
+            manager.sync_wakeup.notified().await;
+            manager
+                .sync_playlist_from(
+                    |url| {
+                        played.push(url);
+                        async {}
+                    },
+                    SyncTrigger::Wake,
+                )
+                .await
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(played, ["A"]);
+    }
+    assert_eq!(manager.current_hash().await, "H2");
+    assert!(manager.get_song_id().await.is_none());
+    assert!(manager.get_song_playing().await.is_none());
+    assert!(manager.take_next_song().is_none());
+    assert_eq!(manager.get_queued_count().await, 0);
+    assert!(room.http.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn summaries_do_not_postpone_http_or_restart_an_interrupted_poll() {
+    let (manager, mut room) = room().await;
+    let (task, mut played) = start(&manager);
+    room.play("entry", &mut played).await;
+    let mut ws = accept_async(receive(&mut room.ws).await).await.unwrap();
+    room.play("online", &mut played).await;
+
+    // 两次换歌都只走 WS。到上次 HTTP 同步的第 30 秒仍要发起保活。
+    for (seconds, id) in [(12, "A"), (12, "B")] {
+        advance(Duration::from_secs(seconds)).await;
+        let msg = update(id, serde_json::json!({"id":id,"url":id}), Value::Null);
+        ws.send(Message::Text(msg.to_string().into()))
+            .await
+            .unwrap();
+        assert_eq!(receive(&mut played).await, id);
+        assert!(room.http.try_recv().is_err());
+    }
+    advance(Duration::from_secs(6)).await;
+    let mut poll = receive(&mut room.http).await;
+    let msg = update("C", serde_json::json!({"id":"C","url":"C"}), Value::Null);
+    ws.send(Message::Text(msg.to_string().into()))
+        .await
+        .unwrap();
+    assert_eq!(receive(&mut played).await, "C");
+
+    // 客户端应关闭尚未返回的旧请求，不能让它覆盖 C，也不立即重发。
+    let mut tail = Vec::new();
+    time::timeout(Duration::from_secs(2), poll.read_to_end(&mut tail))
+        .await
+        .unwrap()
+        .unwrap();
+    advance(Duration::from_secs(2)).await;
+    assert!(
+        time::timeout(Duration::from_millis(100), room.http.recv())
+            .await
+            .is_err()
+    );
+    assert_eq!(manager.current_hash().await, "C");
+    assert!(manager.get_sync_error().await.is_none());
+    task.abort();
+}
+
+#[tokio::test]
+async fn switching_back_while_the_first_summary_is_being_applied_restores_the_original_song() {
+    let (manager, mut room) = room().await;
+    let original = update("H0", serde_json::json!({"id":"A","url":"A"}), Value::Null);
+    let next = update("H1", serde_json::json!({"id":"B","url":"B"}), Value::Null);
+    let sync = async || {
+        time::timeout(Duration::from_secs(2), manager.sync_wakeup.notified())
+            .await
+            .unwrap();
+        manager
+            .sync_playlist_from(|_| async {}, SyncTrigger::Wake)
+            .await
+            .unwrap();
+    };
+    manager.receive_update(&original).await;
+    sync().await;
+
+    // 已取出 H1，但还在等待进度锁，房间此时又切回 H0。
+    let gate = manager.progress_gate.lock().await;
+    manager.receive_update(&next).await;
+    let switching = sync();
+    tokio::pin!(switching);
+    assert!(futures_util::poll!(switching.as_mut()).is_pending());
+    manager.receive_update(&original).await;
+    drop(gate);
+    switching.await;
+    sync().await;
+
+    assert_eq!(manager.current_hash().await, "H0");
+    assert_eq!(manager.get_song_id().await.as_deref(), Some("A"));
+    assert!(room.http.try_recv().is_err());
+}

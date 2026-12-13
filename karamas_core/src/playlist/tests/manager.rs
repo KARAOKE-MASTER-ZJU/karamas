@@ -195,15 +195,15 @@ async fn playlist_fetch_masks_external_change_but_not_queue_only_hash_change() {
         Some((200, playlist("H2", "B", "BV-B"))),
     ])
     .await;
-    manager.fetch_playlist().await.unwrap();
+    manager.sync_playlist(|_| async {}, true).await.unwrap();
     request(&mut requests).await;
     confirm_play(&manager, false).await;
     assert_eq!(progress(&manager, 240, 300).await, (240, 300));
-    manager.fetch_playlist().await.unwrap();
+    manager.sync_playlist(|_| async {}, true).await.unwrap();
     request(&mut requests).await;
     assert_eq!(progress(&manager, 241, 300).await, (241, 300));
     assert_eq!(manager.get_song_added_by().await.as_deref(), Some("小明"));
-    manager.fetch_playlist().await.unwrap();
+    manager.sync_playlist(|_| async {}, true).await.unwrap();
     request(&mut requests).await;
     assert_eq!(manager.current_hash().await, "H2");
     assert_eq!(manager.get_song_added_by().await, None);

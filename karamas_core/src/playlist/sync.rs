@@ -1,4 +1,4 @@
-use super::{PlaylistManager, auto_next::SwitchState};
+use super::{PlaylistManager, auto_next::SwitchState, manager::PlaylistSummary};
 use crate::engine::remote::{RemoteControl, RemoteStatus};
 use futures_util::{SinkExt, StreamExt};
 use log::{debug, error, info, warn};
@@ -35,9 +35,18 @@ pub(super) struct SyncError {
     pub(super) message: Option<String>,
 }
 
+#[derive(Clone, Copy)]
 enum SyncTrigger {
-    Event { report_error: bool },
+    Direct { report_error: bool },
+    Connection,
+    Wake,
     Periodic,
+}
+
+/// 已发出的 HTTP 即使被摘要接替，也算执行过本轮保活。
+enum HttpCycle {
+    SummaryOnly,
+    Started,
 }
 
 /// 遥控接入点：注册帧随连接发送，命令读入后交给引擎，状态帧写回连接。
@@ -87,28 +96,132 @@ impl PlaylistManager {
         F: FnOnce(String) -> Fut,
         Fut: Future<Output = ()>,
     {
-        self.sync_playlist_from(f_on_update, SyncTrigger::Event { report_error })
+        self.sync_playlist_from(f_on_update, SyncTrigger::Direct { report_error })
             .await
+            .map(|_| ())
     }
 
     async fn sync_playlist_from<F, Fut>(
         &self,
         f_on_update: F,
         trigger: SyncTrigger,
-    ) -> Result<(), String>
+    ) -> Result<HttpCycle, String>
     where
         F: FnOnce(String) -> Fut,
         Fut: Future<Output = ()>,
     {
         // 手动刷新与后台同步串行，共用同一份已处理歌曲记录。
         let mut last_handled_song = self.last_handled_song.lock().await;
-        let mut retries = 0;
-        let song = loop {
-            match self.fetch_playlist().await {
-                Ok(song) => {
-                    *self.sync_error.lock().await = SyncError::default();
-                    break song;
+        let (update, cycle) = self.next_update(trigger).await?;
+        let song = self.apply_playlist(update).await;
+        *self.sync_error.lock().await = SyncError::default();
+        if song != *last_handled_song {
+            // 房间换了歌，未完成的乐观切歌请求不再需要。
+            self.progress_gate.lock().await.auto_next.cancel_switch();
+            *self.switch_state.lock().unwrap_or_else(|e| e.into_inner()) = SwitchState::Idle;
+            // 设备已在放这首（乐观切歌）时，update_playback 不会重新投屏。
+            if let Some((_, url)) = &song {
+                f_on_update(url.clone()).await;
+            }
+            *last_handled_song = song;
+            return Ok(cycle);
+        }
+        // 房间仍是原来的歌，但乐观切歌未确认：设备在放的歌与房间不一致。
+        let unconfirmed = {
+            let mut state = self.switch_state.lock().unwrap_or_else(|e| e.into_inner());
+            match *state {
+                SwitchState::Unconfirmed { renext } => {
+                    *state = SwitchState::Idle;
+                    Some(renext)
                 }
+                _ => None,
+            }
+        };
+        let Some(renext) = unconfirmed else {
+            return Ok(cycle);
+        };
+        let mut gate = self.progress_gate.lock().await;
+        if gate.song() == song {
+            return Ok(cycle);
+        }
+        if renext {
+            // 用最新歌单再请求一次下一首，房间切走后按换歌处理。
+            info!("乐观切歌未确认，用最新歌单再请求一次下一首");
+            *self.switch_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                SwitchState::Requesting { renext: false };
+            let hash = self.current_hash().await;
+            gate.auto_next.start_switch(
+                self.switch_request(true, &hash),
+                self.switch_state.clone(),
+                self.sync_wakeup.clone(),
+                &tokio::runtime::Handle::current(),
+            );
+            return Ok(cycle);
+        }
+        // 仍未切走：设备回到房间当前的歌。
+        warn!("切歌未能生效，重新投屏房间当前歌曲");
+        let room = self.room_song.lock().await.clone();
+        gate.switch_to(room.as_ref());
+        drop(gate);
+        if let Some(room) = room {
+            f_on_update(room.url).await;
+        }
+        Ok(cycle)
+    }
+
+    /// 排队期间可能已通过 HTTP 同步，或连续更新又回到了当前 hash。
+    async fn changed_summary(&self, summary: PlaylistSummary) -> Option<PlaylistSummary> {
+        let changed = self.hash.lock().await.as_ref() != Some(&summary.hash);
+        changed.then_some(summary)
+    }
+
+    async fn next_update(
+        &self,
+        trigger: SyncTrigger,
+    ) -> Result<(Option<PlaylistSummary>, HttpCycle), String> {
+        if matches!(trigger, SyncTrigger::Wake)
+            && let Some(summary) = self.pending_summary.lock().await.take()
+        {
+            return Ok((self.changed_summary(summary).await, HttpCycle::SummaryOnly));
+        }
+
+        let request = self.fetch_with_retry(trigger);
+        if matches!(trigger, SyncTrigger::Direct { .. }) {
+            // 手动刷新和独立轮询不消费 WS 同步循环的通知。
+            return Ok((request.await?, HttpCycle::Started));
+        }
+
+        // 只允许摘要接替在途的后台读取，不中断状态更新和起播回调。
+        tokio::pin!(request);
+        let mut refresh_again = false;
+        loop {
+            tokio::select! {
+                biased;
+                _ = self.sync_wakeup.notified() => {
+                    if let Some(summary) = self.pending_summary.lock().await.take() {
+                        return Ok((self.changed_summary(summary).await, HttpCycle::Started));
+                    }
+                    // 没有摘要的通知仍需 HTTP。保留一次刷新，不反复取消在途请求。
+                    refresh_again = true;
+                }
+                result = &mut request => {
+                    if refresh_again {
+                        self.sync_wakeup.notify_one();
+                    }
+                    return Ok((result?, HttpCycle::Started));
+                }
+            }
+        }
+    }
+
+    async fn fetch_with_retry(
+        &self,
+        trigger: SyncTrigger,
+    ) -> Result<Option<PlaylistSummary>, String> {
+        let mut retries = 0;
+        loop {
+            match self.fetch_playlist().await {
+                Ok(playlist) => return Ok(playlist),
                 // 定时请求留到下个周期再试，避免持锁重试挡住新的 UPDATE。
                 Err(error) if matches!(trigger, SyncTrigger::Periodic) => {
                     let mut state = self.sync_error.lock().await;
@@ -130,65 +243,41 @@ impl PlaylistManager {
                     let message = format!(
                         "拉取歌单失败，重试 {PLAYLIST_RETRIES} 次后仍未成功，请检查网络或稍后重连。详情：{error}"
                     );
-                    if matches!(trigger, SyncTrigger::Event { report_error: true }) {
+                    if !matches!(
+                        trigger,
+                        SyncTrigger::Direct {
+                            report_error: false
+                        }
+                    ) {
                         self.sync_error.lock().await.message = Some(message.clone());
                     }
                     return Err(message);
                 }
             }
-        };
-        if song != *last_handled_song {
-            // 房间换了歌，未完成的乐观切歌请求不再需要。
-            self.progress_gate.lock().await.auto_next.cancel_switch();
-            *self.switch_state.lock().unwrap_or_else(|e| e.into_inner()) = SwitchState::Idle;
-            // 设备已在放这首（乐观切歌）时，update_playback 不会重新投屏。
-            if let Some((_, url)) = &song {
-                f_on_update(url.clone()).await;
+        }
+    }
+
+    async fn receive_update(&self, message: &Value) {
+        let hash = message["hash"].as_str().unwrap_or("");
+        let mut pending = self.pending_summary.lock().await;
+        // 上一份摘要可能已经出槽但尚未写回 hash。带摘要的通知只在串行应用时判重。
+        let summary = message.get("summary");
+        if summary.is_none() && pending.is_none() && self.hash.lock().await.as_deref() == Some(hash)
+        {
+            return;
+        }
+        *pending = summary.and_then(|value| {
+            let summary = PlaylistSummary::from_update(hash, value);
+            if summary.is_none() {
+                warn!("WS 歌单摘要无效，改用 HTTP 同步");
             }
-            *last_handled_song = song;
-            return Ok(());
-        }
-        // 房间仍是原来的歌，但乐观切歌未确认：设备在放的歌与房间不一致。
-        let unconfirmed = {
-            let mut state = self.switch_state.lock().unwrap_or_else(|e| e.into_inner());
-            match *state {
-                SwitchState::Unconfirmed { renext } => {
-                    *state = SwitchState::Idle;
-                    Some(renext)
-                }
-                _ => None,
-            }
-        };
-        let Some(renext) = unconfirmed else {
-            return Ok(());
-        };
-        let mut gate = self.progress_gate.lock().await;
-        if gate.song() == song {
-            return Ok(());
-        }
-        if renext {
-            // 用最新歌单再请求一次下一首，房间切走后按换歌处理。
-            info!("乐观切歌未确认，用最新歌单再请求一次下一首");
-            *self.switch_state.lock().unwrap_or_else(|e| e.into_inner()) =
-                SwitchState::Requesting { renext: false };
-            let hash = self.current_hash().await;
-            gate.auto_next.start_switch(
-                self.switch_request(true, &hash),
-                self.switch_state.clone(),
-                self.sync_wakeup.clone(),
-                &tokio::runtime::Handle::current(),
-            );
-            return Ok(());
-        }
-        // 仍未切走：设备回到房间当前的歌。
-        warn!("切歌未能生效，重新投屏房间当前歌曲");
-        let room = self.room_song.lock().await.clone();
-        gate.switch_to(room.as_ref());
-        drop(gate);
-        if let Some(room) = room {
-            f_on_update(room.url).await;
-        }
-        Ok(())
+            summary
+        });
+        info!(
+            "收到 WS UPDATE，hash={hash}，包含摘要={}",
+            pending.is_some()
+        );
+        self.sync_wakeup.notify_one();
     }
 
     /// 同一任务同时驱动 WS 和歌单同步。退出房间时，取消这个任务即可停止两者。
@@ -211,7 +300,7 @@ impl PlaylistManager {
         })
     }
 
-    /// 进房先拉歌单。每次同步完成后再计时，避免慢请求结束后补跑积压的定时任务。
+    /// 进房先拉歌单。HTTP 同步结束后再计时，避免慢请求结束后补跑积压的定时任务。
     async fn playlist_sync_loop<F, Fut>(
         &self,
         mut f_on_update: F,
@@ -226,25 +315,31 @@ impl PlaylistManager {
             .filter(|&secs| secs > 0)
             .map(Duration::from_secs)
             .unwrap_or(Duration::from_secs(30));
-        let mut trigger = SyncTrigger::Event { report_error: true };
+        let mut trigger = SyncTrigger::Connection;
+        let mut next_http_at = Instant::now();
         loop {
-            if let Err(e) = self.sync_playlist_from(&mut f_on_update, trigger).await {
+            let result = self.sync_playlist_from(&mut f_on_update, trigger).await;
+            // 频繁的摘要更新不能推迟 HTTP 保活。只有真正发起过 HTTP 才重新计时。
+            if !matches!(result, Ok(HttpCycle::SummaryOnly)) {
+                let interval = if *online.borrow() {
+                    online_interval
+                } else {
+                    OFFLINE_SYNC_INTERVAL
+                };
+                next_http_at = Instant::now() + interval;
+            }
+            if let Err(e) = result {
                 warn!("同步歌单失败: {e}");
             }
 
             // 同步期间连接也可能变化，保留未读的变化供 changed() 立即唤醒。
-            let interval = if *online.borrow() {
-                online_interval
-            } else {
-                OFFLINE_SYNC_INTERVAL
-            };
             trigger = tokio::select! {
-                _ = self.sync_wakeup.notified() => SyncTrigger::Event { report_error: true },
+                _ = self.sync_wakeup.notified() => SyncTrigger::Wake,
                 changed = online.changed() => {
                     if changed.is_err() { return; }
-                    SyncTrigger::Event { report_error: true }
+                    SyncTrigger::Connection
                 }
-                _ = time::sleep(interval) => SyncTrigger::Periodic,
+                _ = time::sleep_until(next_http_at) => SyncTrigger::Periodic,
             };
         }
     }
@@ -252,7 +347,7 @@ impl PlaylistManager {
     async fn connect_ws(&self) -> Result<RoomSocket, String> {
         let nickname = env::var("KTV_NICKNAME").unwrap_or_default();
         let mut url = Url::parse(&format!(
-            "{}/api/ws?roomId={}&nickname={}",
+            "{}/api/ws?roomId={}&nickname={}&features=summary",
             self.url.trim_end_matches('/'),
             self.room_id,
             urlencoding::encode(&nickname)
@@ -380,11 +475,7 @@ impl PlaylistManager {
                             };
                             let kind = v["type"].as_str().unwrap_or("");
                             if kind == "UPDATE" {
-                                info!("收到 WS UPDATE 消息: {v:?}");
-                                let incoming_hash = v["hash"].as_str().unwrap_or("");
-                                if self.hash.lock().await.as_deref().unwrap_or("") != incoming_hash {
-                                    self.sync_wakeup.notify_one();
-                                }
+                                self.receive_update(&v).await;
                             } else if let Some(connection) = &mut connection {
                                 if let Some(frame) = connection.receive(&v) {
                                     outgoing = Some(Message::Text(frame.into()));

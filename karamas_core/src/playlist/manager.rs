@@ -2,6 +2,7 @@ use crate::config::{PLAYLIST_CONNECT_TIMEOUT, PLAYLIST_POOL_IDLE_TIMEOUT, PLAYLI
 use crate::playlist::{auto_next::SwitchState, progress_gate::ProgressGate};
 use log::{info, trace};
 use reqwest::Client;
+use serde_json::Value;
 use std::sync::Arc;
 use tokio::sync::{Mutex, Notify};
 
@@ -22,7 +23,7 @@ impl SongEntry {
         (self.id.clone(), self.url.clone())
     }
 
-    fn from_json(song: &serde_json::Value) -> Option<Self> {
+    fn from_json(song: &Value) -> Option<Self> {
         Some(Self {
             id: song["id"].as_str().map(str::to_owned),
             url: song_key(song["url"].as_str()?),
@@ -32,6 +33,46 @@ impl SongEntry {
                 .map(str::trim)
                 .filter(|name| !name.is_empty())
                 .map(str::to_owned),
+        })
+    }
+}
+
+/// HTTP 全量歌单和 WS 通知共同提供的播放状态。
+pub(super) struct PlaylistSummary {
+    pub hash: String,
+    singing: Option<SongEntry>,
+    next: Option<SongEntry>,
+    queued_count: usize,
+    sung_count: usize,
+}
+
+impl PlaylistSummary {
+    pub fn from_update(hash: &str, summary: &Value) -> Option<Self> {
+        // null 明确表示没有这首歌。字段缺失或歌曲不完整时，不能据此清空播放状态。
+        fn song(value: &Value) -> Option<Option<SongEntry>> {
+            if value.is_null() {
+                return Some(None);
+            }
+            let entry = SongEntry::from_json(value)?;
+            if entry.id.as_deref()?.is_empty() || entry.url.is_empty() {
+                return None;
+            }
+            Some(Some(entry))
+        }
+
+        let singing = song(summary.get("singing")?)?;
+        let next = song(summary.get("next")?)?;
+        let queued_count = usize::try_from(summary["queuedCount"].as_u64()?).ok()?;
+        let sung_count = usize::try_from(summary["sungCount"].as_u64()?).ok()?;
+        if hash.is_empty() || next.is_some() != (queued_count > 0) {
+            return None;
+        }
+        Some(Self {
+            hash: hash.to_owned(),
+            singing,
+            next,
+            queued_count,
+            sung_count,
         })
     }
 }
@@ -66,6 +107,8 @@ pub struct PlaylistManager {
     pub(super) next_song: Arc<std::sync::Mutex<Option<(SongEntry, String)>>>,
     /// 乐观切歌请求的状态。
     pub(crate) switch_state: Arc<std::sync::Mutex<SwitchState>>,
+    /// 多条 UPDATE 合并成一次唤醒时，只处理最后一条携带的摘要。
+    pub(super) pending_summary: Arc<Mutex<Option<PlaylistSummary>>>,
     /// 唤醒后台歌单同步。
     pub(crate) sync_wakeup: Arc<Notify>,
     pub(super) queued_count: Arc<Mutex<usize>>,
@@ -96,6 +139,7 @@ impl PlaylistManager {
             room_song: Arc::new(Mutex::new(None)),
             next_song: Arc::new(std::sync::Mutex::new(None)),
             switch_state: Arc::new(std::sync::Mutex::new(SwitchState::Idle)),
+            pending_summary: Arc::default(),
             sync_wakeup: Arc::new(Notify::new()),
             queued_count: Arc::new(Mutex::new(0)),
             sung_count: Arc::new(Mutex::new(0)),
@@ -118,15 +162,8 @@ impl PlaylistManager {
         })
     }
 
-    // 适配新的返回结构：
-    // {
-    //   changed: boolean,
-    //   list: { queued: Song[]; singing: Song; sung: Song[] },
-    //   hash: string
-    // }
-    // Song { id, title, url, addedBy? }
-    /// 同步房间歌单，返回当前歌曲的 ID 和地址。
-    pub(super) async fn fetch_playlist(&self) -> Result<Option<PlaylistSong>, String> {
+    /// HTTP 只负责取得歌单，等待响应时可由 WS 摘要接替，不会写入一半的状态。
+    pub(super) async fn fetch_playlist(&self) -> Result<Option<PlaylistSummary>, String> {
         let last_hash = self
             .hash
             .lock()
@@ -156,29 +193,42 @@ impl PlaylistManager {
 
         if !changed {
             trace!("播放列表未改变，跳过更新");
-            return Ok(self.room_song.lock().await.as_ref().map(SongEntry::key));
+            return Ok(None);
         }
 
-        // 获取新的 hash 值
-        let new_hash = resp_json["hash"]
-            .as_str()
-            .unwrap_or("EMPTY_LIST_HASH")
-            .to_string();
-
         let list = &resp_json["list"];
-        let room = SongEntry::from_json(&list["singing"]);
-        let next = list["queued"]
-            .as_array()
-            .and_then(|songs| songs.first())
-            .and_then(SongEntry::from_json)
-            .filter(|song| song.id.is_some());
+        Ok(Some(PlaylistSummary {
+            hash: resp_json["hash"]
+                .as_str()
+                .unwrap_or("EMPTY_LIST_HASH")
+                .to_owned(),
+            singing: SongEntry::from_json(&list["singing"]),
+            next: list["queued"]
+                .as_array()
+                .and_then(|songs| songs.first())
+                .and_then(SongEntry::from_json)
+                .filter(|song| song.id.is_some()),
+            queued_count: list["queued"].as_array().map_or(0, Vec::len),
+            sung_count: list["sung"].as_array().map_or(0, Vec::len),
+        }))
+    }
 
-        info!("新的hash: {}", new_hash);
-
-        // 获取队列中还有多少首歌未播和多少歌已播
-        let queued_count = list["queued"].as_array().map_or(0, Vec::len);
-        let sung_count = list["sung"].as_array().map_or(0, Vec::len);
-
+    /// 在同步锁内一次更新房间、设备进度和乐观切歌所用的队首。
+    pub(super) async fn apply_playlist(
+        &self,
+        update: Option<PlaylistSummary>,
+    ) -> Option<PlaylistSong> {
+        let Some(PlaylistSummary {
+            hash,
+            singing: room,
+            next,
+            queued_count,
+            sung_count,
+        }) = update
+        else {
+            return self.room_song.lock().await.as_ref().map(SongEntry::key);
+        };
+        info!("新的hash: {hash}");
         let song = room.as_ref().map(SongEntry::key);
         let mut gate = self.progress_gate.lock().await;
         let mut room_song = self.room_song.lock().await;
@@ -191,12 +241,12 @@ impl PlaylistManager {
         }
         *room_song = room;
         *self.next_song.lock().unwrap_or_else(|e| e.into_inner()) =
-            next.map(|next| (next, new_hash.clone()));
-        *self.hash.lock().await = Some(new_hash);
+            next.map(|next| (next, hash.clone()));
+        *self.hash.lock().await = Some(hash);
         *self.queued_count.lock().await = queued_count;
         *self.sung_count.lock().await = sung_count;
 
-        Ok(song)
+        song
     }
 
     /// 取走待唱队首和记下它时的 hash；用这个 hash 切歌，房间切上的就是这首。
