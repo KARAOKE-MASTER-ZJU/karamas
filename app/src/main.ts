@@ -6,7 +6,7 @@ import App from "@/App.vue";
 import { isPlaybackController } from "@/services/playbackWindow";
 import { usePlaybackOutput } from "@/composables/usePlaybackOutput";
 import { router } from "@/router";
-import { castingApi, isTauri } from "@/services/casting";
+import { castingApi, errorMessage, isTauri } from "@/services/casting";
 import "@/style.css";
 
 // 主页面上报启动阶段，由 Rust 汇总成一行耗时日志。
@@ -68,19 +68,27 @@ app.onUnmount(() => {
   disposePinia(pinia);
 });
 if (import.meta.hot) import.meta.hot.dispose(disposePlaybackOutput);
-void initializePlaybackOutput().then(async (stop) => {
-  if (disposed) {
-    stop();
-    return;
-  }
-  stopPlaybackOutput = stop;
-  reportStartup("output");
-  if (isPlaybackController) await router.replace({ name: "playback" });
-  await router.isReady();
-  if (disposed) return;
-  app.mount("#app");
-  await nextTick();
-  reportStartup("mounted");
-  if (!disposed && isPlaybackController)
-    await invoke("playback_controller_ready");
-});
+void initializePlaybackOutput().then(
+  async (stop) => {
+    if (disposed) {
+      stop();
+      return;
+    }
+    stopPlaybackOutput = stop;
+    reportStartup("output");
+    if (isPlaybackController) await router.replace({ name: "playback" });
+    await router.isReady();
+    if (disposed) return;
+    app.mount("#app");
+    await nextTick();
+    reportStartup("mounted");
+    if (!disposed && isPlaybackController)
+      await invoke("playback_controller_ready");
+  },
+  (error: unknown) => {
+    void castingApi.writeLog(
+      `初始化播放输出失败，界面未挂载：${errorMessage(error)}`,
+      "error",
+    );
+  },
+);
