@@ -27,8 +27,8 @@ env:
   RUST_VERSION: "1.98.1"
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
-# 不缓存 Rust 编译产物：缓存按 tag 隔离，下一个版本读不到，
-# 存下的几 GB 只会把 main 上 CI 的缓存挤出 10 GB 的仓库上限。
+# 不使用任何缓存（Rust、pnpm、Gradle）：缓存按 tag 隔离，下一个版本读不到，
+# 存下的内容只会把 main 上 CI 的缓存挤出 10 GB 的仓库上限。
 
 jobs:
   # 缺少当前版本的更新日志时，在开始构建前失败。
@@ -165,10 +165,8 @@ jobs:
           node-version: "24"
           package-manager-cache: false
 
-      - name: 安装 pnpm 并恢复缓存
+      - name: 安装 pnpm
         uses: pnpm/action-setup@v6
-        with:
-          cache: true
 
       - name: 安装前端依赖
         run: pnpm install --frozen-lockfile
@@ -345,10 +343,8 @@ jobs:
           node-version: "24"
           package-manager-cache: false
 
-      - name: 安装 pnpm 并恢复缓存
+      - name: 安装 pnpm
         uses: pnpm/action-setup@v6
-        with:
-          cache: true
 
       - name: 安装前端依赖
         run: pnpm install --frozen-lockfile
@@ -364,10 +360,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-          cache: gradle
-          cache-dependency-path: |
-            app/src-tauri/gen/android/**/*.gradle*
-            app/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties
 
       # runner 共用出口 IP，几个 Android 任务同时直连 Maven Central 会被限流（429）。
       - name: Maven Central 改用 Google 镜像
