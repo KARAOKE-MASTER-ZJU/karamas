@@ -1,6 +1,9 @@
 use crate::{
     error::CommandResult,
-    logging::{ExportAction, LOG_EVENT, LogBuffer, LogSnapshot},
+    logging::{
+        ExportAction, LOG_EVENT, LogBuffer, LogSnapshot,
+        startup::{StartupStage, StartupTimer},
+    },
     models::{LogLevel, SharePosition},
 };
 use std::sync::Arc;
@@ -16,6 +19,12 @@ pub fn set_log_level(level: LogLevel) {
 #[tauri::command]
 pub fn write_log(level: LogLevel, message: String) {
     log::log!(target: "frontend", log::Level::from(level), "{}", message);
+}
+
+/// 记录前端启动阶段，时间为 Unix 毫秒时间戳。
+#[tauri::command]
+pub fn report_startup_stage(timer: State<'_, StartupTimer>, stage: StartupStage, at: f64) {
+    timer.mark_at(stage, at);
 }
 
 /// 按展示条件读取留存日志，不改变记录级别。

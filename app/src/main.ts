@@ -6,7 +6,15 @@ import App from "@/App.vue";
 import { isPlaybackController } from "@/services/playbackWindow";
 import { usePlaybackOutput } from "@/composables/usePlaybackOutput";
 import { router } from "@/router";
+import { castingApi, isTauri } from "@/services/casting";
 import "@/style.css";
+
+// 主页面上报启动阶段，由 Rust 汇总成一行耗时日志。
+function reportStartup(stage: "script" | "output" | "mounted") {
+  if (isPlaybackController || !isTauri()) return;
+  void castingApi.reportStartupStage(stage, Date.now()).catch(() => undefined);
+}
+reportStartup("script");
 
 const app = createApp(App);
 const pinia = createPinia();
@@ -66,11 +74,13 @@ void initializePlaybackOutput().then(async (stop) => {
     return;
   }
   stopPlaybackOutput = stop;
+  reportStartup("output");
   if (isPlaybackController) await router.replace({ name: "playback" });
   await router.isReady();
   if (disposed) return;
   app.mount("#app");
   await nextTick();
+  reportStartup("mounted");
   if (!disposed && isPlaybackController)
     await invoke("playback_controller_ready");
 });

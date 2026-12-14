@@ -93,6 +93,8 @@ export const castingApi = {
   setLogLevel: (level: LogLevel) => call<void>("set_log_level", { level }),
   writeLog: (message: string, level: LogLevel) =>
     call<void>("write_log", { message, level }),
+  reportStartupStage: (stage: "script" | "output" | "mounted", at: number) =>
+    call<void>("report_startup_stage", { stage, at }),
   getLogs: (level: LogLevel, query: string, limit?: number) =>
     call<LogSnapshot>("get_logs", { level, query, limit: limit ?? null }),
   clearLogs: () => call<void>("clear_logs"),

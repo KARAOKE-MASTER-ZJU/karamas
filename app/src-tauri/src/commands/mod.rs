@@ -32,6 +32,7 @@ pub fn handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + 
         updater::install_update,
         logging::set_log_level,
         logging::write_log,
+        logging::report_startup_stage,
         logging::get_logs,
         logging::clear_logs,
         logging::export_logs,

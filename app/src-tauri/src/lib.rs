@@ -13,8 +13,9 @@ use tauri::Manager;
 /// 启动 Tauri 应用，注册命令、接入状态和日志转发。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let startup = logging::startup::StartupTimer::new();
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().manage(startup);
 
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
@@ -39,8 +40,10 @@ pub fn run() {
                 app.path().app_data_dir()?,
                 app.path().app_cache_dir()?,
             ));
+            logging::startup::setup_finished(app.handle());
             Ok(())
         })
+        .on_page_load(logging::startup::on_page_load)
         .on_window_event(platform::playback_output::on_window_event)
         .invoke_handler(commands::handler())
         .build(tauri::generate_context!())
