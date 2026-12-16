@@ -13,6 +13,7 @@ use tokio::sync::{OnceCell, watch};
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 pub struct MediaSessions {
+    pub(crate) duration_cache: super::DurationCache,
     current: Mutex<Option<Arc<MediaSession>>>,
     proxy_token: String,
     audio_delay_ms: AtomicI32,
@@ -20,6 +21,7 @@ pub struct MediaSessions {
 impl Default for MediaSessions {
     fn default() -> Self {
         Self {
+            duration_cache: Default::default(),
             current: Mutex::new(None),
             proxy_token: uuid::Uuid::new_v4().simple().to_string(),
             audio_delay_ms: AtomicI32::new(0),
@@ -132,6 +134,7 @@ impl MediaSessions {
             quality,
             format,
             allowed_formats: allowed_formats.to_vec(),
+            duration_cache: self.duration_cache.clone(),
             hls_direct,
             local,
             resolved_quality: Mutex::new(None),

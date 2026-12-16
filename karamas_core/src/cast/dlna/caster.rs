@@ -1,3 +1,4 @@
+use crate::sources::DirectMedia;
 use async_trait::async_trait;
 use std::net::IpAddr;
 
@@ -70,7 +71,7 @@ impl DlnaCaster {
         let mut selected = None;
         let direct = crate::cast::dlna::settings::get_dlna_direct();
         let hls_enabled = crate::cast::dlna::settings::get_dlna_hls_direct();
-        let hls_direct = direct && hls_enabled;
+        let hls_direct = direct && hls_enabled && crate::sources::supports_split_tracks(song);
         let format = preferred.1;
         let sequence = self
             .seek_sequence
@@ -109,7 +110,7 @@ impl DlnaCaster {
         let hls_direct = hls_direct && !live;
         let session = session.filter(|_| !direct || hls_direct);
         let media_url = if direct && !hls_direct {
-            let (url, actual_quality) = resolve_direct_url(song, preferred.0, format).await?;
+            let media = resolve_direct_url(&self.media_client, song, preferred.0, format).await?;
             if sequence
                 != self
                     .seek_sequence
@@ -117,9 +118,16 @@ impl DlnaCaster {
             {
                 return Err(CastError::Device("播放请求已过期".into()));
             }
-            quality = actual_quality;
-            selected = Some((actual_quality, MediaFormat::Mp4));
-            url
+            quality = media.quality;
+            selected = Some((quality, media.format));
+            if let (Some(sessions), Some(duration)) = (&self.sessions, media.duration_secs) {
+                sessions
+                    .duration_cache
+                    .lock()
+                    .await
+                    .insert(song.to_owned(), duration);
+            }
+            media.url
         } else if let Some(session) = &session {
             let media = session
                 .prepare(&self.media_client)
@@ -271,12 +279,21 @@ impl DlnaCaster {
     }
 }
 
-/// 解析直连媒体链接，返回媒体地址或错误信息
+/// 解析设备可直连的媒体地址、实际格式和可用时长。
 async fn resolve_direct_url(
+    client: &reqwest::Client,
     song: &str,
     quality: Quality,
     format: MediaFormat,
-) -> Result<(String, Quality), CastError> {
+) -> Result<DirectMedia, CastError> {
+    if let Some(video) = crate::sources::acfun::parse_url(song)
+        .map_err(|error| CastError::Device(error.to_string()))?
+    {
+        return video
+            .resolve_direct(client, quality)
+            .await
+            .map_err(|error| CastError::Device(error.to_string()));
+    }
     if crate::sources::youtube::is_youtube_url(song) {
         return Err(CastError::Device(
             "此媒体需要在线混流，请启用 DLNA 媒体代理".into(),
@@ -284,7 +301,7 @@ async fn resolve_direct_url(
     }
     let bilibili = crate::sources::bilibili::parse_bilibili_video(song);
     if bilibili.is_err() && (song.starts_with("http://") || song.starts_with("https://")) {
-        return Ok((song.to_owned(), quality));
+        return Ok(DirectMedia::mp4(song.to_owned(), quality));
     }
     let (bvid, page) = bilibili.map_err(CastError::Device)?;
     let resolved = crate::sources::bilibili::get_bilibili_media_with_format(
@@ -297,7 +314,9 @@ async fn resolve_direct_url(
     .await
     .map_err(CastError::Device)?;
     match resolved.media {
-        crate::sources::bilibili::BilibiliMedia::Direct { url } => Ok((url, resolved.quality)),
+        crate::sources::bilibili::BilibiliMedia::Direct { url } => {
+            Ok(DirectMedia::mp4(url, resolved.quality))
+        }
         _ => Err(CastError::Device("直连模式需要 MP4 媒体".into())),
     }
 }
@@ -632,17 +651,19 @@ mod tests {
 
     #[tokio::test]
     async fn direct_url_preserves_signed_mp4_and_rejects_unsupported_sources() {
+        let client = crate::media::upstream::client().unwrap();
         let preferred = (super::Quality::P720, super::MediaFormat::Mp4);
         let url = "https://cdn.example/video.mp4?token=a%2Bb&expires=42";
         assert_eq!(
-            resolve_direct_url(url, preferred.0, preferred.1)
+            resolve_direct_url(&client, url, preferred.0, preferred.1)
                 .await
                 .unwrap()
-                .0,
+                .url,
             url
         );
         assert!(
             resolve_direct_url(
+                &client,
                 "https://www.youtube.com/watch?v=test",
                 preferred.0,
                 preferred.1
@@ -651,7 +672,7 @@ mod tests {
             .is_err()
         );
         assert!(
-            resolve_direct_url("invalid-page0", preferred.0, preferred.1)
+            resolve_direct_url(&client, "invalid-page0", preferred.0, preferred.1)
                 .await
                 .is_err()
         );

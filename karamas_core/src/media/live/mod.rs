@@ -1,4 +1,4 @@
-//! 直播媒体会话：页面取源、HLS 资源代理和 DASH 分片解密。
+//! 直播与点播的 HLS 资源代理、直播 DASH 分片解密。
 mod dash;
 mod hls;
 
@@ -51,6 +51,19 @@ impl LiveMedia {
             kind,
             referer,
             quality: actual,
+        })
+    }
+
+    pub(crate) fn vod_hls(
+        url: &Url,
+        playlist: &str,
+        referer: &str,
+        quality: Quality,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            kind: Kind::Hls(hls::Hls::vod(url, playlist)?),
+            referer: referer.to_owned(),
+            quality,
         })
     }
 

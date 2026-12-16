@@ -52,7 +52,7 @@ pub(crate) async fn fetch(
         .map_err(|error| io::Error::other(error.without_url()))?;
     if !response.status().is_success() {
         return Err(io::Error::other(format!(
-            "读取直播媒体失败：HTTP {}",
+            "读取媒体失败：HTTP {}",
             response.status()
         )));
     }
@@ -69,7 +69,7 @@ pub(super) async fn read_body(
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|error| io::Error::other(error.without_url()))?;
         if data.len().saturating_add(chunk.len()) > limit {
-            return Err(invalid("直播媒体响应超过大小限制"));
+            return Err(invalid("媒体响应超过大小限制"));
         }
         data.extend_from_slice(&chunk);
     }
@@ -84,6 +84,7 @@ pub(crate) async fn resolve(client: &reqwest::Client, value: &str) -> io::Result
     if !matches!(page.scheme(), "http" | "https")
         || crate::sources::youtube::is_youtube_url(value)
         || crate::sources::bilibili::parse_bilibili_video(value).is_ok()
+        || super::acfun::parse_url(value)?.is_some()
     {
         return Ok(None);
     }

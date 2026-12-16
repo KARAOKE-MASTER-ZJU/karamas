@@ -3,7 +3,10 @@ use super::{MediaSession, PlaybackMediaType, SessionMedia, cache_root, stopped};
 use crate::{
     cast::{MediaFormat, Quality, select_media_quality},
     media::{cache::SongCache, mp4::dash},
-    sources::bilibili::{BilibiliMedia, get_bilibili_media_with_formats, parse_bilibili_video},
+    sources::{
+        acfun,
+        bilibili::{BilibiliMedia, get_bilibili_media_with_formats, parse_bilibili_video},
+    },
 };
 use std::{io, sync::Arc, time::Duration};
 
@@ -20,6 +23,9 @@ impl MediaSession {
 
     /// 解析歌曲媒体源，按需准备可定位的 DASH 媒体。
     pub(super) async fn resolve(&self, client: &reqwest::Client) -> io::Result<SessionMedia> {
+        if let Some(video) = acfun::parse_url(&self.song)? {
+            return video.prepare_session(client, self).await;
+        }
         if url::Url::parse(&self.song).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
             && !crate::sources::youtube::is_youtube_url(&self.song)
             && parse_bilibili_video(&self.song).is_err()
@@ -48,7 +54,7 @@ impl MediaSession {
                 SessionMedia::Live(media) => media.quality(),
                 _ => self.quality,
             };
-            *self.resolved_quality.lock().unwrap() = Some((quality, format));
+            self.set_resolved_quality(quality, format);
             return Ok(media);
         }
         // 直播页先取源，再进入通用 HTTP 直链分支，避免把网页 HTML 当作 MP4 转发。
@@ -66,7 +72,7 @@ impl MediaSession {
                 self.audio_delay_ms,
             )
             .await?;
-            *self.resolved_quality.lock().unwrap() = Some((media.quality(), MediaFormat::Hls));
+            self.set_resolved_quality(media.quality(), MediaFormat::Hls);
             return Ok(SessionMedia::Live(media));
         }
         if crate::sources::youtube::is_youtube_url(&self.song) {
@@ -96,7 +102,7 @@ impl MediaSession {
                     selected.1,
                 )
                 .await?;
-            *self.resolved_quality.lock().unwrap() = Some(selected);
+            self.set_resolved_quality(selected.0, selected.1);
             return Ok(media);
         }
         let bilibili = parse_bilibili_video(&self.song);
@@ -127,7 +133,7 @@ impl MediaSession {
                 .await?
             }
         };
-        *self.resolved_quality.lock().unwrap() = Some((resolved.quality, resolved.format));
+        self.set_resolved_quality(resolved.quality, resolved.format);
         Ok(media)
     }
 

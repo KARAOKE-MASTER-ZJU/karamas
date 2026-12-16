@@ -139,11 +139,12 @@ fn spawn_with_binding(
     diagnostic: bool,
 ) -> Result<(ServerState, Arc<Notify>), CoreError> {
     let proxy_device_ip = target_device_ip.unwrap_or("127.0.0.1").parse()?;
-    let cache = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let media_sessions = Arc::new(session::MediaSessions::default());
+    let cache = media_sessions.duration_cache.clone();
     let shared_state = web::Data::new(SharedState {
         proxy_device_ip,
         duration_cache: cache.clone(),
-        media_sessions: Arc::new(session::MediaSessions::default()),
+        media_sessions,
     });
     let lan_target = target_device_ip.map(|_| proxy_device_ip);
     let primary_addr = if diagnostic {

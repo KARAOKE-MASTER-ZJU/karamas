@@ -65,6 +65,7 @@ pub enum SessionMedia {
     },
     Hls(crate::media::hls::Playlists),
     Live(crate::media::live::LiveMedia),
+    VodHls(crate::media::live::LiveMedia),
     Seekable {
         mp4: Arc<VirtualMp4>,
         cache: Arc<SongCache>,
@@ -75,11 +76,13 @@ impl SessionMedia {
     pub fn playback_type(&self) -> PlaybackMediaType {
         match self {
             Self::Direct(_) | Self::Mp4(_) | Self::Seekable { .. } => PlaybackMediaType::Native,
-            Self::Hls(_) | Self::Live(_) => PlaybackMediaType::Hls,
+            Self::Hls(_) | Self::Live(_) | Self::VodHls(_) => PlaybackMediaType::Hls,
             Self::Flv { .. } => PlaybackMediaType::Flv,
         }
     }
 }
+
+type DurationCache = Arc<tokio::sync::Mutex<std::collections::HashMap<String, u32>>>;
 
 pub struct MediaSession {
     pub generation: u64,
@@ -87,6 +90,7 @@ pub struct MediaSession {
     pub quality: Quality,
     pub format: MediaFormat,
     allowed_formats: Vec<MediaFormat>,
+    duration_cache: DurationCache,
     hls_direct: bool,
     local: bool,
     resolved_quality: Mutex<Option<(Quality, MediaFormat)>>,
@@ -119,6 +123,21 @@ impl MediaSession {
                 .ready
                 .get()
                 .is_some_and(|media| matches!(media.as_ref(), SessionMedia::Live(_)))
+    }
+
+    pub(crate) fn allows_format(&self, format: MediaFormat) -> bool {
+        self.allowed_formats.contains(&format)
+    }
+
+    pub(crate) async fn cache_duration(&self, duration_secs: u32) {
+        self.duration_cache
+            .lock()
+            .await
+            .insert(self.song.clone(), duration_secs);
+    }
+
+    pub(crate) fn set_resolved_quality(&self, quality: Quality, format: MediaFormat) {
+        *self.resolved_quality.lock().unwrap() = Some((quality, format));
     }
 
     pub fn resolved_quality(&self) -> (Quality, MediaFormat) {

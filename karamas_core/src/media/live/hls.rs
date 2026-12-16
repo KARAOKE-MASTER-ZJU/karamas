@@ -13,10 +13,17 @@ struct Entry {
 struct Resources {
     entries: VecDeque<Entry>,
     next_id: u64,
+    // 直播清单反复刷新，按窗口保留资源。点播只登记一次，回拖时仍需访问开头。
+    rolling: bool,
+}
+
+enum Root {
+    Live(Url),
+    Vod(String),
 }
 
 pub(super) struct Hls {
-    root: Url,
+    root: Root,
     resources: Mutex<Resources>,
 }
 
@@ -27,11 +34,25 @@ impl Hls {
             return Err(invalid("直播源没有返回 HLS 清单"));
         }
         Ok(Self {
-            root,
+            root: Root::Live(root),
             resources: Mutex::new(Resources {
                 entries: VecDeque::new(),
                 next_id: 1,
+                rolling: true,
             }),
+        })
+    }
+
+    pub fn vod(url: &Url, playlist: &str) -> io::Result<Self> {
+        let mut resources = Resources {
+            entries: VecDeque::new(),
+            next_id: 1,
+            rolling: false,
+        };
+        let playlist = rewrite(playlist, url, &mut resources)?;
+        Ok(Self {
+            root: Root::Vod(playlist),
+            resources: Mutex::new(resources),
         })
     }
 
@@ -42,7 +63,10 @@ impl Hls {
         referer: &str,
     ) -> io::Result<Resource> {
         let url = if name == "master.m3u8" {
-            self.root.clone()
+            match &self.root {
+                Root::Live(url) => url.clone(),
+                Root::Vod(playlist) => return Ok(Resource::Playlist(playlist.clone())),
+            }
         } else {
             let id: u64 = name
                 .strip_prefix("resource-")
@@ -54,7 +78,7 @@ impl Hls {
                 .entries
                 .iter()
                 .find(|entry| entry.id == id)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "直播资源已过期"))?;
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HLS 资源已过期"))?;
             if !entry.playlist {
                 return Ok(Resource::Remote(entry.url.clone()));
             }
@@ -132,18 +156,19 @@ fn register(resources: &mut Resources, url: Url, playlist: bool) -> io::Result<S
             _ => "bin",
         }
     };
-    let id = if let Some(entry) = resources
-        .entries
-        .iter()
-        .find(|entry| entry.url == url && entry.playlist == playlist)
+    let id = if resources.rolling
+        && let Some(entry) = resources
+            .entries
+            .iter()
+            .find(|entry| entry.url == url && entry.playlist == playlist)
     {
         entry.id
     } else {
         let id = resources.next_id;
         resources.next_id = id
             .checked_add(1)
-            .ok_or_else(|| invalid("直播资源编号耗尽"))?;
-        if resources.entries.len() >= 1024 {
+            .ok_or_else(|| invalid("HLS 资源编号耗尽"))?;
+        if resources.rolling && resources.entries.len() >= 1024 {
             resources.entries.pop_front();
         }
         resources.entries.push_back(Entry { id, url, playlist });
@@ -164,6 +189,7 @@ mod tests {
         let mut resources = Resources {
             entries: VecDeque::new(),
             next_id: 1,
+            rolling: true,
         };
         let output = rewrite(text, &base, &mut resources).unwrap();
         assert!(!output.contains("https://"));
@@ -187,7 +213,7 @@ mod tests {
         assert_eq!(rewrite(text, &base, &mut resources).unwrap(), output);
         assert_eq!(resources.entries.len(), 4);
         let hls = Hls {
-            root: base,
+            root: Root::Live(base),
             resources: Mutex::new(resources),
         };
         let client = reqwest::Client::new();
