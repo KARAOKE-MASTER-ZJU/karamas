@@ -135,6 +135,55 @@ fn late_query_from_before_rewind_is_discarded() {
 }
 
 #[test]
+fn stopped_same_song_sync_keeps_stopped_state_and_confirmation() {
+    let now = Instant::now();
+    let mut gate = playing(60, now);
+    gate.halt();
+    assert!(gate.is_confirmed("video-A"));
+    gate.update_song(Some("A".into()), Some("video-A".into()));
+    assert!(gate.is_halted());
+    assert!(gate.is_confirmed("video-A"));
+}
+
+#[test]
+fn song_change_recast_and_play_success_clear_stopped_state() {
+    let now = Instant::now();
+    let mut gate = playing(60, now);
+    gate.halt();
+    change_to_b(&mut gate);
+    assert!(!gate.is_halted());
+    gate.halt();
+    let (url, token) = gate.begin_recast().unwrap();
+    assert_eq!(url, "video-B");
+    assert!(gate.is_halted());
+    assert!(gate.play_succeeded(token, false, now));
+    assert!(!gate.is_halted());
+}
+
+#[test]
+fn stopped_gate_filters_all_progress_samples() {
+    let now = Instant::now();
+    let mut gate = playing(60, now);
+    let revision = gate.revision();
+    assert_eq!(gate.filter(revision, 60, 300), (60, 300));
+    gate.halt();
+    let revision = gate.revision();
+    assert_eq!(gate.filter_at(revision, 61, 300, now), (-1, -1));
+    assert_eq!(gate.filter(revision, 61, 300), (-1, -1));
+    assert_eq!(gate.cached_progress(), (-1, 300));
+}
+
+#[test]
+fn stopped_gate_does_not_trigger_auto_next() {
+    let now = Instant::now();
+    let mut gate = playing(298, now);
+    gate.halt();
+    let revision = gate.revision();
+    let (current, total) = gate.filter(revision, 300, 300);
+    assert!(!gate.auto_next.observe(current, total));
+}
+
+#[test]
 fn old_end_sample_after_new_playback_cannot_consume_once_or_mask_progress() {
     let now = Instant::now();
     let mut gate = playing(298, now);

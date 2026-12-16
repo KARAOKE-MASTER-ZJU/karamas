@@ -23,6 +23,8 @@ pub(crate) struct ProgressGate {
     progress: Option<(i32, i32)>,
     baseline: Option<i32>,
     phase: Phase,
+    /// 停止投屏后屏蔽进度和自动切歌，直到换歌或重新起播。
+    halted: bool,
     revision: u64,
     pub(crate) auto_next: crate::playlist::auto_next::AutoNextSong,
 }
@@ -88,6 +90,19 @@ impl ProgressGate {
         }
     }
 
+    /// 停止投屏后屏蔽进度、自动切歌和旧播放状态。
+    pub(crate) fn halt(&mut self) {
+        self.halted = true;
+        self.progress = self.progress.map(|(_, total)| (-1, total));
+        self.revision += 1;
+        self.auto_next.cancel_pending_request();
+    }
+
+    /// 当前是否处于停止投屏状态。
+    pub(crate) fn is_halted(&self) -> bool {
+        self.halted
+    }
+
     /// 设备已确认在播放这首歌。
     pub(crate) fn is_confirmed(&self, url: &str) -> bool {
         self.song
@@ -111,6 +126,7 @@ impl ProgressGate {
                 self.baseline = self.last_current;
             }
             self.phase = Phase::AwaitingCommand;
+            self.halted = false;
             self.song = song;
             self.title = None;
             self.added_by = None;
@@ -151,6 +167,7 @@ impl ProgressGate {
         if token != self.revision || self.song.is_none() {
             return false;
         }
+        self.halted = false;
         self.phase = if hardware_progress {
             Phase::ProtectingUntil(now + OLD_PROGRESS_WINDOW)
         } else {
@@ -174,7 +191,12 @@ impl ProgressGate {
 
     /// 按指定时间判断进度保护是否结束，并过滤播放进度。
     fn filter_at(&mut self, revision: u64, current: i32, total: i32, now: Instant) -> (i32, i32) {
-        if revision != self.revision || self.song.is_none() || current < 0 || total < 0 {
+        if self.halted
+            || revision != self.revision
+            || self.song.is_none()
+            || current < 0
+            || total < 0
+        {
             return (-1, -1);
         }
         match self.phase {

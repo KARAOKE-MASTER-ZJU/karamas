@@ -15,6 +15,7 @@ pub struct EnginePlaybackState {
     pub current_secs: Option<u32>,
     pub total_secs: Option<u32>,
     pub is_playing: bool,
+    pub cast_stopped: bool,
     pub volume: Option<u32>,
     pub is_live: bool,
     pub queued_count: usize,
@@ -80,6 +81,8 @@ impl EngineContext {
         let gate = self.playlist_manager.progress_gate.lock().await;
         if self.stopped.load(Ordering::SeqCst) {
             (-1, -1)
+        } else if gate.is_halted() {
+            (-1, gate.cached_progress().1)
         } else {
             gate.cached_progress()
         }
@@ -88,8 +91,11 @@ impl EngineContext {
     pub async fn playback_state(&self) -> EnginePlaybackState {
         // 与歌单更新使用同一把锁，避免新歌信息配上上一首的进度。
         let gate = self.playlist_manager.progress_gate.lock().await;
+        let cast_stopped = gate.is_halted();
         let (current, total) = if self.stopped.load(Ordering::SeqCst) {
             (-1, -1)
+        } else if cast_stopped {
+            (-1, gate.cached_progress().1)
         } else {
             gate.cached_progress()
         };
@@ -103,7 +109,8 @@ impl EngineContext {
             playlist_sync_error: self.playlist_manager.get_sync_error().await,
             current_secs: u32::try_from(current).ok(),
             total_secs: u32::try_from(total).ok().filter(|&seconds| seconds > 0),
-            is_playing: self.is_playing(),
+            is_playing: !cast_stopped && self.is_playing(),
+            cast_stopped,
             volume: self.current_volume(),
             is_live,
             queued_count: self.playlist_manager.get_queued_count().await,

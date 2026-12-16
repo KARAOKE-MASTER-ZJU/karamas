@@ -23,6 +23,7 @@ pub async fn poll_playback() -> CommandResult<Option<PlaybackState>> {
         current_secs: playback.current_secs,
         total_secs: playback.total_secs,
         is_playing: playback.is_playing,
+        cast_stopped: playback.cast_stopped,
         volume: playback.volume,
         is_live: playback.is_live,
         queued_count: playback.queued_count,
@@ -87,6 +88,12 @@ pub async fn recast_current_song() -> CommandResult<RecastResult> {
             Err(CommandError::new("PLAYBACK_FAILED", reason))
         }
     }
+}
+
+/// 停止向设备投屏并保持连接。
+#[tauri::command]
+pub async fn stop_casting() -> CommandResult<()> {
+    Ok(karamas_core::stop_core().await?)
 }
 
 /// 跳转到指定秒数。

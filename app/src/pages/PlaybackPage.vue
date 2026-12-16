@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RotateCcw, Square } from "@lucide/vue";
 import { computed, ref, toRef } from "vue";
 import { storeToRefs } from "pinia";
 import LocalPlayer from "@/components/playback/LocalPlayer.vue";
@@ -42,6 +43,24 @@ const showAudioDelay = computed(
     activeDevice.value?.kind === "local" ||
     (activeDevice.value?.kind === "dlna" && casting.dlnaProxyEnabled),
 );
+const playbackStatus = computed(() => {
+  if (!playback.value?.songId) return "";
+  if (playback.value.castStopped) return "已停止";
+  if (playback.value.isLive) return "直播中";
+  return playback.value.isPlaying ? "播放中" : "暂停中";
+});
+const stopDisabled = computed(
+  () =>
+    !casting.connected ||
+    !playback.value?.songId ||
+    playback.value.castStopped ||
+    casting.busy ||
+    playbackBusy.value,
+);
+function handlePlay() {
+  if (playback.value?.castStopped) void controls.recast();
+  else void controls.play();
+}
 function handlePlaybackOutputChange(outputId: string) {
   void controls.run(async () => {
     await setPlaybackOutput(outputId);
@@ -82,6 +101,31 @@ useVideoLayout(
           :disabled="casting.busy || playbackBusy"
           @change="handlePlaybackOutputChange"
         />
+        <div v-else class="playing-actions">
+          <button
+            type="button"
+            class="button text-button header-action-text stop-action"
+            :disabled="stopDisabled"
+            @click="controls.stopCasting()"
+          >
+            <Square :size="13" aria-hidden="true" />
+            <span>停止投屏</span>
+          </button>
+          <button
+            type="button"
+            class="button text-button header-action-text"
+            :disabled="!casting.connected || playbackBusy || !playback?.songId"
+            :aria-busy="recasting"
+            @click="controls.recast()"
+          >
+            <RotateCcw
+              :size="14"
+              :class="{ spinning: recasting }"
+              aria-hidden="true"
+            />
+            <span>重新投屏</span>
+          </button>
+        </div>
       </div>
       <div ref="videoContainer" class="video-container">
         <LocalPlayer
@@ -128,6 +172,7 @@ useVideoLayout(
           :current-secs="playback?.currentSecs ?? null"
           :total-secs="playback?.totalSecs ?? null"
           :live="playback?.isLive ?? false"
+          :status="playbackStatus"
           :disabled="!playback?.capabilities.seek || playbackBusy"
           @seek="controls.seek"
         />
@@ -139,7 +184,7 @@ useVideoLayout(
           :sung-count="playback?.sungCount ?? 0"
           @previous="controls.previousSong"
           @next="controls.nextSong"
-          @play="controls.play"
+          @play="handlePlay"
           @pause="controls.pause"
         />
         <VolumeControl
@@ -223,7 +268,38 @@ useVideoLayout(
   flex-shrink: 0;
   margin: 0;
 }
-
+.playing-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.header-action-text {
+  font-size: 13px;
+  gap: 5px;
+  min-height: 32px;
+  padding: 4px 8px;
+}
+.header-action-text.stop-action {
+  color: var(--muted);
+}
+.header-action-text.stop-action:hover:not(:disabled) {
+  color: var(--error);
+  background: var(--hover);
+}
+.spinning {
+  animation: spin 1s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(-360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinning {
+    animation: none;
+  }
+}
 @media (max-width: 640px) {
   .playing-header {
     margin-bottom: 18px;

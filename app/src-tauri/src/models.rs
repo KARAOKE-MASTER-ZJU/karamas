@@ -73,6 +73,8 @@ pub struct PlaybackState {
     pub total_secs: Option<u32>,
     /// 当前播放状态，B站投屏由设备回传同步。
     pub is_playing: bool,
+    /// 已向设备发送停止投屏指令，等待重新投屏或换歌恢复。
+    pub cast_stopped: bool,
     pub volume: Option<u32>,
     pub is_live: bool,
     pub queued_count: usize,

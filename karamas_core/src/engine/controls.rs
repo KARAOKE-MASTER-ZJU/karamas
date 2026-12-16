@@ -1,6 +1,12 @@
-use super::state::{ENGINE_STATE, EngineContext};
+use super::{
+    playback::{RecastResult, recast_current_song},
+    state::{ENGINE_STATE, EngineContext},
+};
 use crate::{cast, error::CoreError};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 /// 等待点歌台确认下一首请求，设备播放由后续歌单同步处理。
 pub async fn trigger_next_song() -> Result<(), CoreError> {
@@ -36,7 +42,13 @@ pub async fn jump_to_secs(target_secs: u32) -> Result<(), CoreError> {
 
 pub(super) async fn seek(ctx: &EngineContext, target_secs: u32) -> Result<(), CoreError> {
     let _control = ctx.begin_progress_control().await?;
-    let revision = ctx.playlist_manager.progress_gate.lock().await.revision();
+    let revision = {
+        let gate = ctx.playlist_manager.progress_gate.lock().await;
+        if gate.is_halted() {
+            return Err("已停止投屏".into());
+        }
+        gate.revision()
+    };
     ctx.caster.seek(target_secs).await?;
     ctx.playlist_manager
         .progress_gate
@@ -62,7 +74,15 @@ async fn set_playing_core(playing: bool) -> Result<bool, CoreError> {
         let guard = ENGINE_STATE.read().map_err(|_| "Lock error")?;
         guard.as_ref().cloned().ok_or("Engine not initialized")?
     };
-    let _playback = ctx.playback_lock.lock().await;
+    let playback = ctx.playback_lock.lock().await;
+    if ctx.playlist_manager.progress_gate.lock().await.is_halted() {
+        drop(playback);
+        return if playing {
+            recast_from_stopped(&ctx).await
+        } else {
+            Ok(false)
+        };
+    }
     let _control = ctx.begin_progress_control().await?;
     let result = apply_playback_state(ctx.caster.as_ref(), &ctx.is_playing, playing).await?;
     if playing && ctx.caster.kind() == cast::CasterKind::Local {
@@ -74,6 +94,15 @@ async fn set_playing_core(playing: bool) -> Result<bool, CoreError> {
     }
     super::remote::wake();
     Ok(result)
+}
+
+/// 停止投屏后，播放或切换操作重新投屏当前曲目。
+async fn recast_from_stopped(ctx: &Arc<EngineContext>) -> Result<bool, CoreError> {
+    match recast_current_song(ctx).await {
+        RecastResult::Played => Ok(true),
+        RecastResult::NoCurrentSong | RecastResult::Superseded => Ok(false),
+        RecastResult::Failed(reason) => Err(reason.into()),
+    }
 }
 
 // 调用方持有 playback_lock；本地状态可能过期，始终向设备发送明确命令。
@@ -100,9 +129,13 @@ pub async fn toggle_pause_core() -> Result<bool, CoreError> {
     toggle_pause(&ctx).await
 }
 
-pub(super) async fn toggle_pause(ctx: &EngineContext) -> Result<bool, CoreError> {
+pub(super) async fn toggle_pause(ctx: &Arc<EngineContext>) -> Result<bool, CoreError> {
     // 与新曲播放串行处理，避免播放确认覆盖刚完成的暂停状态。
-    let _playback = ctx.playback_lock.lock().await;
+    let playback = ctx.playback_lock.lock().await;
+    if ctx.playlist_manager.progress_gate.lock().await.is_halted() {
+        drop(playback);
+        return recast_from_stopped(ctx).await;
+    }
     let target_state = !ctx.is_playing();
     let _control = ctx.begin_progress_control().await?;
 
@@ -116,6 +149,33 @@ pub(super) async fn toggle_pause(ctx: &EngineContext) -> Result<bool, CoreError>
     }
     super::remote::wake();
     Ok(result)
+}
+
+/// 停止向设备投屏并保持连接，停止期间不自动切歌。
+pub async fn stop_core() -> Result<(), CoreError> {
+    let ctx = {
+        let guard = ENGINE_STATE.read().map_err(|_| "Lock error")?;
+        guard.as_ref().cloned().ok_or("Engine not initialized")?
+    };
+    stop_casting(&ctx).await
+}
+
+async fn stop_casting(ctx: &EngineContext) -> Result<(), CoreError> {
+    if let Some((_, task)) = ctx
+        .active_playback
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take()
+    {
+        task.abort();
+    }
+    let _playback = ctx.playback_lock.lock().await;
+    let _control = ctx.begin_progress_control().await?;
+    ctx.caster.stop().await?;
+    ctx.playlist_manager.progress_gate.lock().await.halt();
+    ctx.is_playing.store(false, Ordering::SeqCst);
+    super::remote::wake();
+    Ok(())
 }
 
 /// 设置音量，返回设置后的值

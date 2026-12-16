@@ -64,6 +64,7 @@ pub fn handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + 
         playback::next_song,
         playback::previous_song,
         playback::recast_current_song,
+        playback::stop_casting,
         playback::seek,
         playback::get_volume,
         playback::set_volume,

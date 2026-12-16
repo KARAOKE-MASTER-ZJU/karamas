@@ -87,25 +87,10 @@ function onCoverError(event: Event) {
       </div>
     </div>
     <button
+      v-if="local"
       class="icon-button recast-button"
-      :aria-label="
-        local
-          ? recasting
-            ? '重新播放中'
-            : '重新播放'
-          : recasting
-            ? '重新投屏中'
-            : '重新投屏'
-      "
-      :title="
-        local
-          ? recasting
-            ? '重新播放中'
-            : '重新播放'
-          : recasting
-            ? '重新投屏中'
-            : '重新投屏'
-      "
+      :aria-label="recasting ? '重新播放中' : '重新播放'"
+      :title="recasting ? '重新播放中' : '重新播放'"
       :aria-busy="recasting"
       :disabled="disabled || !songId"
       @click="emit('recast')"

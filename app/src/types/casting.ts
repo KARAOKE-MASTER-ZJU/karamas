@@ -39,6 +39,7 @@ export interface PlaybackState {
   currentSecs: number | null;
   totalSecs: number | null;
   isPlaying: boolean;
+  castStopped: boolean;
   volume: number | null;
   isLive: boolean;
   queuedCount: number;

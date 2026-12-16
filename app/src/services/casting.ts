@@ -159,6 +159,7 @@ export const castingApi = {
   nextSong: () => call<void>("next_song"),
   previousSong: () => call<void>("previous_song"),
   recast: () => call<RecastResult>("recast_current_song"),
+  stopCasting: () => call<void>("stop_casting"),
   setQuality: (selection: PlaybackQuality) =>
     call<PlaybackQuality>("set_quality", { ...selection }),
   getBilibiliQualities: (songUrl: string) =>

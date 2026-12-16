@@ -7,6 +7,7 @@ const props = defineProps<{
   totalSecs: number | null;
   live?: boolean;
   disabled: boolean;
+  status: string;
 }>();
 const emit = defineEmits<{ seek: [seconds: number] }>();
 // 拖动时固定预览位置和滑杆范围，避免轮询更新改变拖动目标。
@@ -57,7 +58,8 @@ watch([() => props.totalSecs, unavailable], () => {
   />
   <div class="time-labels">
     <span>{{ formatTime(displaySecs) }}</span
-    ><span>{{ live ? "直播中" : formatTime(totalSecs) }}</span>
+    ><span class="playback-status">{{ status }}</span
+    ><span>{{ live ? "" : formatTime(totalSecs) }}</span>
   </div>
 </template>
 
@@ -114,10 +116,22 @@ watch([() => props.totalSecs, unavailable], () => {
   opacity: 0.38;
 }
 .time-labels {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
   color: var(--muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+.time-labels > :first-child {
+  justify-self: start;
+}
+.time-labels > :last-child {
+  justify-self: end;
+}
+.playback-status {
+  justify-self: center;
+  line-height: 1.4;
 }
 </style>

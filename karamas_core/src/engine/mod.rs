@@ -12,7 +12,7 @@ mod state;
 pub use controls::{
     cycle_quality_core, get_current_song_id_core, get_current_song_title_core, get_danmaku_core,
     get_quality_core, get_volume_core, jump_to_secs, pause_core, play_core, set_audio_delay_core,
-    set_danmaku_core, set_media_quality_core, set_quality_core, set_volume_core,
+    set_danmaku_core, set_media_quality_core, set_quality_core, set_volume_core, stop_core,
     toggle_danmaku_core, toggle_pause_core, trigger_next_song, trigger_prev_song, volume_down_core,
     volume_up_core,
 };

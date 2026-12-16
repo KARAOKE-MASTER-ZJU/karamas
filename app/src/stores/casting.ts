@@ -358,6 +358,16 @@ export const useCastingStore = defineStore("casting", () => {
         playback.value.isPlaying = playing;
     });
   }
+  async function stopCasting() {
+    await control(async () => {
+      await castingApi.stopCasting();
+      if (playback.value && activeDevice.value?.kind !== "local") {
+        playback.value.castStopped = true;
+        playback.value.isPlaying = false;
+        playback.value.currentSecs = null;
+      }
+    });
+  }
   async function changeVolume(increase: boolean) {
     if (!connected.value || sessionBusy.value) return;
     ++revision;
@@ -391,8 +401,10 @@ export const useCastingStore = defineStore("casting", () => {
         currentRevision === revision &&
         playback.value &&
         device?.kind !== "local"
-      )
+      ) {
         playback.value.isPlaying = true;
+        playback.value.castStopped = false;
+      }
       return result;
     } catch (error) {
       if (sequence === recastSequence && activeDevice.value === device)
@@ -582,6 +594,7 @@ export const useCastingStore = defineStore("casting", () => {
     play,
     pause,
     togglePause,
+    stopCasting,
     changeVolume,
     setVolume,
     recast,
