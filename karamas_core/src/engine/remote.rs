@@ -2,13 +2,10 @@ use super::{
     controls, monitor::EnginePlaybackState, playback::recast_current_song, state::EngineContext,
 };
 use crate::{
-    cast::{
-        MediaFormat, Quality,
-        dlna::settings::{get_dlna_direct, get_dlna_hls_direct},
-    },
+    cast::{MediaFormat, MediaMode, Quality},
     error::CoreError,
     playlist::RemoteSync,
-    sources::bilibili::BilibiliMediaQuality,
+    sources::{MediaQuality, available_qualities, get_media_qualities},
 };
 use log::{debug, info, warn};
 use serde_json::{Value, json};
@@ -105,7 +102,7 @@ fn registration_frame(identity: &RemoteIdentity) -> String {
 #[derive(Default)]
 struct QualityCache {
     song: Option<String>,
-    items: Vec<BilibiliMediaQuality>,
+    items: Vec<MediaQuality>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -265,7 +262,12 @@ pub(crate) fn start_remote(
                         {
                             let Some(ctx) = session.upgrade() else { return };
                             let state = ctx.playback_state().await;
-                            refresh_qualities(&mut cache, state.song_url.as_deref()).await;
+                            refresh_qualities(
+                                &mut cache,
+                                mode,
+                                state.song_url.as_deref().filter(|_| !state.is_live),
+                            )
+                            .await;
                             let state = ctx.playback_state().await;
                             if cache.song != state.song_url {
                                 cache = QualityCache::default();
@@ -374,12 +376,19 @@ fn playback_frame(
     cache: &QualityCache,
     seq: u64,
 ) -> String {
-    let qualities = quality_options(
-        mode,
-        cache,
-        state.song_url.as_deref(),
-        state.quality_qn.map(|qn| (qn, state.quality_format)),
-    );
+    let qualities = if state.is_live || cache.song != state.song_url {
+        Vec::new()
+    } else {
+        quality_options(
+            match mode {
+                "local" => Some(MediaMode::Local),
+                "dlna" => Some(MediaMode::dlna()),
+                _ => None,
+            },
+            &cache.items,
+            state.quality_qn.map(|qn| (qn, state.quality_format)),
+        )
+    };
     let quality_supported = !qualities.is_empty();
 
     json!({
@@ -403,144 +412,114 @@ fn playback_frame(
 }
 
 /// 清晰度来自视频源，与投屏设备无关；按歌曲缓存，切歌时才重新查询。
-async fn refresh_qualities(cache: &mut QualityCache, song: Option<&str>) {
+async fn refresh_qualities(cache: &mut QualityCache, mode: &str, song: Option<&str>) {
     if cache.song.as_deref() == song {
         return;
     }
     let items = match song {
-        Some(song) => match crate::sources::bilibili::get_bilibili_media_qualities(song).await {
-            Ok(items) => items,
-            Err(error) => {
-                debug!("查询遥控清晰度失败: {}", error);
-                Vec::new()
-            }
-        },
-        None => Vec::new(),
+        Some(song) if mode == "bilibili" => {
+            crate::sources::bilibili::get_bilibili_media_qualities(song)
+                .await
+                .map(|items| {
+                    items
+                        .into_iter()
+                        .map(|item| MediaQuality {
+                            qn: item.qn,
+                            label: item.label,
+                            formats: Vec::new(),
+                        })
+                        .collect()
+                })
+        }
+        Some(song) => get_media_qualities(song).await,
+        None => Ok(Vec::new()),
     };
-    // 查询取消时不记为已缓存，下次启用仍能补齐清晰度。
+    cache.items = items.unwrap_or_else(|error| {
+        debug!("查询遥控清晰度失败: {error}");
+        Vec::new()
+    });
     cache.song = song.map(str::to_owned);
-    cache.items = items;
 }
 
 fn quality_options(
-    mode: &str,
-    cache: &QualityCache,
-    song: Option<&str>,
+    mode: Option<MediaMode>,
+    items: &[MediaQuality],
     current: Option<(u32, Option<MediaFormat>)>,
 ) -> Vec<Value> {
-    if mode == "bilibili" {
-        return cache
-            .items
+    let Some(target) = mode else {
+        return items
             .iter()
-            .map(|quality| {
-                let mut option = json!({ "qn": quality.qn, "label": quality.label });
-                if current.map(|(qn, _)| qn) == Some(quality.qn) {
-                    option["now"] = Value::Bool(true);
-                }
-                option
-            })
+            .map(|q| quality_option(q, None, current))
             .collect();
-    }
-
-    let formats = split_formats(mode);
+    };
+    let items = available_qualities(items, target, current.map(|(qn, _)| qn)).unwrap_or_default();
     let mut options = Vec::new();
-    for quality in &cache.items {
-        if quality.direct_mp4 == Some(true) {
-            options.push(quality_option(
-                quality.qn,
-                Some(MediaFormat::Mp4),
-                &quality.label,
-                current,
-            ));
-        }
-        if quality.dash {
-            for format in &formats {
-                options.push(quality_option(
-                    quality.qn,
-                    Some(*format),
-                    &quality.label,
-                    current,
-                ));
-            }
-        }
-    }
-    // YouTube 没有分档查询接口，沿用双轨取源的固定选项。
-    if options.is_empty() && is_mux_capable(mode) && song.is_some_and(is_youtube) {
-        for (qn, label) in [(64u32, "720P准高清"), (80u32, "1080P高清")] {
-            for format in &formats {
-                options.push(quality_option(qn, Some(*format), label, current));
-            }
+    for &format in target.formats() {
+        for item in items.iter().filter(|item| item.formats.contains(&format)) {
+            options.push(quality_option(item, Some(format), current));
         }
     }
     options
 }
 
 fn quality_option(
-    qn: u32,
+    item: &MediaQuality,
     format: Option<MediaFormat>,
-    label: &str,
     current: Option<(u32, Option<MediaFormat>)>,
 ) -> Value {
-    let mut option = json!({ "qn": qn, "label": label });
+    let mut option = json!({"qn":item.qn, "label":item.label});
     if let Some(format) = format {
-        option["format"] = json!(format_name(format));
+        option["format"] = json!(format);
     }
-    let is_now = current.is_some_and(|(current_qn, current_format)| {
-        current_qn == qn && format.map_or(true, |format| current_format == Some(format))
-    });
-    if is_now {
+    if current.is_some_and(|(qn, actual)| qn == item.qn && (format.is_none() || actual == format)) {
         option["now"] = Value::Bool(true);
     }
     option
 }
 
-/// DLNA / 本机可用的取源方式，与播放页的选项规则一致。
-fn split_formats(mode: &str) -> Vec<MediaFormat> {
-    match mode {
-        "local" => vec![MediaFormat::Hls, MediaFormat::Dash],
-        "dlna" if !get_dlna_direct() => {
-            if get_dlna_hls_direct() {
-                vec![MediaFormat::Hls, MediaFormat::Dash]
-            } else {
-                vec![MediaFormat::Dash]
-            }
-        }
-        "dlna" => {
-            if get_dlna_hls_direct() {
-                vec![MediaFormat::Hls]
-            } else {
-                Vec::new()
-            }
-        }
-        _ => Vec::new(),
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::{
+        hls::playlist::VodPlaylist,
+        session::{MediaSessions, SessionMedia},
+    };
+
+    #[tokio::test]
+    async fn remote_marks_the_fallback_instead_of_the_requested_format() {
+        let url = "https://cdn.example/video.m3u8";
+        let sessions = MediaSessions::default();
+        let session = sessions.activate_with_format(url, Quality::P720, MediaFormat::Ts);
+        // 页面只声明清晰度，起播读到加密清单才知道无法拼接。
+        let vod = VodPlaylist::parse(
+            url.parse().unwrap(),
+            "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\"\n#EXTINF:5,\na.ts\n#EXT-X-ENDLIST\n"
+                .into(),
+            "https://cdn.example/".into(),
+            Quality::P720,
+        )
+        .unwrap();
+        let client = reqwest::Client::new();
+        assert!(matches!(
+            session.prepare_vod(&client, vod).await.unwrap(),
+            SessionMedia::VodHls(_)
+        ));
+        let (quality, format) = session.resolved_quality();
+        let items = [MediaQuality {
+            qn: 64,
+            label: "720P".into(),
+            formats: vec![MediaFormat::Ts, MediaFormat::Hls],
+        }];
+        let options = quality_options(
+            Some(MediaMode::Proxy { hls: true }),
+            &items,
+            Some((quality.as_qn(), Some(format))),
+        );
+        let current: Vec<_> = options
+            .iter()
+            .filter(|v| v["now"] == true)
+            .map(|v| v["format"].as_str().unwrap())
+            .collect();
+        assert_eq!(current, ["hls"]);
     }
-}
-
-fn is_mux_capable(mode: &str) -> bool {
-    mode == "local" || !get_dlna_direct() || get_dlna_hls_direct()
-}
-
-fn format_name(format: MediaFormat) -> &'static str {
-    match format {
-        MediaFormat::Mp4 => "mp4",
-        MediaFormat::Dash => "dash",
-        MediaFormat::Hls => "hls",
-        MediaFormat::Ts => "ts",
-    }
-}
-
-fn is_youtube(url: &str) -> bool {
-    let url = url
-        .trim()
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .to_ascii_lowercase();
-    [
-        "www.youtube.com/",
-        "m.youtube.com/",
-        "youtube.com/",
-        "youtu.be/",
-    ]
-    .iter()
-    .any(|prefix| url.starts_with(prefix))
 }

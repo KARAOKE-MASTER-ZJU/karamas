@@ -176,12 +176,13 @@ pub async fn get_bilibili_qualities(
         .map_err(|message| CommandError::new("UPSTREAM_ERROR", message))
 }
 
-/// 查询 DLNA 和本机播放可用的 MP4、DASH 清晰度。
+/// 查询当前播放模式下可用的清晰度和格式。
 #[tauri::command]
-pub async fn get_bilibili_media_qualities(
+pub async fn get_media_qualities(
     song_url: String,
-) -> CommandResult<Vec<karamas_core::sources::bilibili::BilibiliMediaQuality>> {
-    karamas_core::sources::bilibili::get_bilibili_media_qualities(&song_url)
+) -> CommandResult<Vec<karamas_core::MediaQuality>> {
+    current_engine()?
+        .media_qualities(&song_url)
         .await
         .map_err(|message| CommandError::new("UPSTREAM_ERROR", message))
 }

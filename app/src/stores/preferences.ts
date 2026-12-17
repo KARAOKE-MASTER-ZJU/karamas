@@ -2,7 +2,7 @@ import { acceptHMRUpdate, defineStore } from "pinia";
 import { reactive, ref } from "vue";
 import type { ConnectionConfig, LogLevel, Preferences, Theme } from "@/types";
 
-import type { PlaybackQuality } from "@/types/casting";
+import { mediaFormats, type PlaybackQuality } from "@/types/casting";
 
 import { isLogLevel } from "@/utils/logs";
 
@@ -50,7 +50,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
             ) &&
             (key === "bilibiliQuality"
               ? format === null
-              : format === "mp4" || format === "dash" || format === "hls")
+              : mediaFormats.some((value) => value === format))
           )
             preferences[key] = { qn, format } as PlaybackQuality;
         }

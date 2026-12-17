@@ -25,7 +25,8 @@ export interface CellularInternet {
   enabled: boolean;
   active: boolean;
 }
-export type MediaFormat = "mp4" | "dash" | "hls";
+export const mediaFormats = ["mp4", "dash", "ts", "hls"] as const;
+export type MediaFormat = (typeof mediaFormats)[number];
 export interface PlaybackQuality {
   qn: number;
   format: MediaFormat | null;
@@ -72,11 +73,10 @@ export interface BilibiliQuality {
   qn: number;
   label: string;
 }
-// 媒体资源能力，供 DLNA 和本机播放查询；与设备的编码支持情况分开。
-export interface BilibiliMediaQuality extends BilibiliQuality {
-  // null 表示该档位的 MP4 查询失败，尚未确认。
-  directMp4: boolean | null;
-  dash: boolean;
+export interface MediaQuality {
+  qn: number;
+  label: string;
+  formats: MediaFormat[];
 }
 export interface CurrentBilibiliParts {
   songId: string;

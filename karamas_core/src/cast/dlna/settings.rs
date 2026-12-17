@@ -29,6 +29,7 @@ pub fn get_proxy_device_only() -> bool {
 /// 代理开关只影响可用点，不覆盖保存的清晰度偏好。
 pub fn set_dlna_direct(enabled: bool) {
     DLNA_DIRECT.store(enabled, Ordering::Relaxed);
+    crate::engine::remote::wake();
 }
 
 pub fn get_dlna_direct() -> bool {
@@ -38,6 +39,7 @@ pub fn get_dlna_direct() -> bool {
 /// 允许 DLNA 使用 HLS 播放；媒体由本机代理还是设备直连，取决于反向代理开关。
 pub fn set_dlna_hls_direct(enabled: bool) {
     DLNA_HLS_DIRECT.store(enabled, Ordering::Relaxed);
+    crate::engine::remote::wake();
 }
 
 pub fn get_dlna_hls_direct() -> bool {

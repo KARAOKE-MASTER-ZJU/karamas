@@ -218,7 +218,7 @@ async function logout() {
       />
       <SettingSwitch
         label="HLS 播放（实验性）"
-        description="允许 DLNA 使用 HLS 播放音视频分轨源。需要接收端支持，部分设备可能无法播放或定位。下次切歌或重新投屏生效。"
+        description="允许 DLNA 选择 HLS。开启反向代理后，TS 拼接失败时也可改用 HLS。部分设备不支持播放或定位。"
         :checked="casting.dlnaHlsDirectEnabled"
         :busy="casting.changingDlnaProxy"
         @change="updateDlnaHlsDirect"

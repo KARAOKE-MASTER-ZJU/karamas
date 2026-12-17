@@ -6,7 +6,7 @@ import {
 } from "@/services/castingConnection";
 import { isPlaybackController } from "@/services/playbackWindow";
 import { castingApi, errorMessage, isTauri } from "@/services/casting";
-import { useBilibiliMediaQualities } from "@/composables/useBilibiliMediaQualities";
+import { useMediaQualities } from "@/composables/useMediaQualities";
 import { useBilibiliStore } from "@/stores/bilibili";
 import { usePreferencesStore } from "@/stores/preferences";
 import type { ConnectionConfig, RoomEntryMode } from "@/types";
@@ -86,13 +86,17 @@ export const useCastingStore = defineStore("casting", () => {
     loading: mediaQualitiesLoading,
     error: mediaQualitiesError,
     refresh: refreshMediaQualities,
-  } = useBilibiliMediaQualities(
+  } = useMediaQualities(
     computed(() => {
       const kind = activeDevice.value?.kind;
-      return kind === "local" || kind === "dlna"
+      return (kind === "local" || kind === "dlna") && !playback.value?.isLive
         ? (playback.value?.songUrl ?? null)
         : null;
     }),
+    () =>
+      activeDevice.value?.kind === "dlna"
+        ? [dlnaProxyEnabled.value, dlnaHlsDirectEnabled.value].join("/")
+        : "",
   );
   const volume = computed(() => playback.value?.volume ?? null);
   const connecting = ref(false);

@@ -1,10 +1,13 @@
 import { ref, watch, type Ref } from "vue";
 import { castingApi, errorMessage } from "@/services/casting";
-import type { BilibiliMediaQuality } from "@/types/casting";
+import type { MediaQuality } from "@/types/casting";
 
 // 调用方传入 DLNA / 本机播放的当前视频 URL，其他模式传 null。
-export function useBilibiliMediaQualities(songUrl: Ref<string | null>) {
-  const qualities = ref<BilibiliMediaQuality[]>([]);
+export function useMediaQualities(
+  songUrl: Ref<string | null>,
+  settings: () => string,
+) {
+  const qualities = ref<MediaQuality[]>([]);
   const loading = ref(false);
   const error = ref("");
   let revision = 0;
@@ -15,17 +18,10 @@ export function useBilibiliMediaQualities(songUrl: Ref<string | null>) {
     error.value = "";
     loading.value = false;
     const url = songUrl.value;
-    // 忽略 YouTube 和外部媒体；完整的视频和分 P 校验仍由核心库负责。
-    if (
-      !url ||
-      !/^(BV[0-9A-Za-z]{10}(?:-page\d+)?$|bilibili:\/\/video\/BV|https?:\/\/(?:www\.|m\.)?bilibili\.com\/video\/BV)/.test(
-        url,
-      )
-    )
-      return;
+    if (!url) return;
     loading.value = true;
     try {
-      const result = await castingApi.getBilibiliMediaQualities(url);
+      const result = await castingApi.getMediaQualities(url);
       if (current === revision) qualities.value = result;
     } catch (cause) {
       if (current === revision) error.value = errorMessage(cause);
@@ -35,6 +31,9 @@ export function useBilibiliMediaQualities(songUrl: Ref<string | null>) {
   }
 
   // URL 包含分 P；轮询播放进度、seek 和音量变化不会重复查询。
-  watch(songUrl, () => void refresh(), { immediate: true, flush: "sync" });
+  watch([songUrl, settings], () => void refresh(), {
+    immediate: true,
+    flush: "sync",
+  });
   return { qualities, loading, error, refresh };
 }

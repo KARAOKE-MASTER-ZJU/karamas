@@ -19,7 +19,7 @@ import type {
   RecastResult,
   CurrentBilibiliParts,
   BilibiliQuality,
-  BilibiliMediaQuality,
+  MediaQuality,
   PlaybackQuality,
 } from "@/types/casting";
 
@@ -164,8 +164,8 @@ export const castingApi = {
     call<PlaybackQuality>("set_quality", { ...selection }),
   getBilibiliQualities: (songUrl: string) =>
     call<BilibiliQuality[]>("get_bilibili_qualities", { songUrl }),
-  getBilibiliMediaQualities: (songUrl: string) =>
-    call<BilibiliMediaQuality[]>("get_bilibili_media_qualities", { songUrl }),
+  getMediaQualities: (songUrl: string) =>
+    call<MediaQuality[]>("get_media_qualities", { songUrl }),
   getBilibiliCover: (songUrl: string) =>
     call<string>("get_bilibili_cover", { songUrl }),
   setDanmaku: (enabled: boolean) => call<boolean>("set_danmaku", { enabled }),

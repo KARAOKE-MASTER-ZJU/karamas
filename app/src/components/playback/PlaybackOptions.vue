@@ -4,20 +4,19 @@ import { ChevronDown, RefreshCw } from "@lucide/vue";
 import SettingSwitch from "@/components/base/SettingSwitch.vue";
 import type { CastMode } from "@/types";
 import { useBilibiliQualities } from "@/composables/useBilibiliQualities";
-import type {
-  BilibiliMediaQuality,
-  MediaFormat,
-  PlaybackQuality,
+import {
+  mediaFormats,
+  type MediaQuality,
+  type MediaFormat,
+  type PlaybackQuality,
 } from "@/types/casting";
 const props = defineProps<{
   mode: CastMode;
   songId: string | null;
   songUrl: string | null;
-  dlnaProxyEnabled: boolean;
-  dlnaHlsDirectEnabled: boolean;
   qualityQn: number | null;
   qualityFormat: MediaFormat | null;
-  mediaQualities: BilibiliMediaQuality[];
+  mediaQualities: MediaQuality[];
   mediaQualitiesLoading: boolean;
   mediaQualitiesError: string;
   danmaku: boolean | null;
@@ -43,21 +42,6 @@ interface QualityOption extends PlaybackQuality {
   id: string;
   label: string;
 }
-const canMux = computed(
-  () =>
-    props.mode === "local" ||
-    props.dlnaProxyEnabled ||
-    props.dlnaHlsDirectEnabled,
-);
-const splitFormats = computed<MediaFormat[]>(() => {
-  if (props.mode === "local") return ["hls", "dash"];
-  if (props.mode === "dlna" && props.dlnaProxyEnabled)
-    return props.dlnaHlsDirectEnabled ? ["hls", "dash"] : ["dash"];
-  return canMux.value ? ["hls"] : [];
-});
-function formatLabel(format: MediaFormat, label: string) {
-  return `[${format.toUpperCase()}] ${label}`;
-}
 const options = computed<QualityOption[]>(() => {
   if (props.mode === "bilibili")
     return qualities.value.map((quality) => ({
@@ -65,57 +49,29 @@ const options = computed<QualityOption[]>(() => {
       format: null,
       id: `bilibili:${quality.qn}`,
     }));
-  const result: QualityOption[] = [];
-  for (const quality of props.mediaQualities) {
-    const label = quality.label.replace(/\s+/g, "");
-    if (quality.directMp4 === true)
-      result.push({
-        qn: quality.qn,
-        format: "mp4",
-        id: `mp4:${quality.qn}`,
-        label: formatLabel("mp4", label),
-      });
-    if (quality.dash)
-      for (const format of splitFormats.value)
-        result.push({
-          qn: quality.qn,
-          format,
-          id: `${format}:${quality.qn}`,
-          label: formatLabel(format, label),
-        });
-  }
-  // YouTube 继续使用已有的双轨取源能力。
-  if (
-    !result.length &&
-    canMux.value &&
-    /^https?:\/\/(?:www\.|m\.)?(?:youtube\.com|youtu\.be)\//.test(
-      props.songUrl ?? "",
-    )
-  )
-    return [
-      { qn: 64, label: "720P准高清" },
-      { qn: 80, label: "1080P高清" },
-    ].flatMap(({ qn, label }) =>
-      splitFormats.value.map((format) => ({
-        qn,
-        format,
-        id: `${format}:${qn}`,
-        label: formatLabel(format, label),
-      })),
-    );
-  return result;
+  return props.mediaQualities.flatMap(({ qn, label, formats }) =>
+    formats.map((format) => ({
+      qn,
+      format,
+      id: `${format}:${qn}`,
+      label: `[${format.toUpperCase()}] ${label.replace(/\s+/g, "")}`,
+    })),
+  );
 });
 const optionGroups = computed(() => {
-  const formats: MediaFormat[] = ["mp4", ...splitFormats.value];
-  return formats
-    .map((format) => ({
-      format,
-      label: format.toUpperCase(),
-      options: options.value
-        .filter((option) => option.format === format)
-        .sort((a, b) => a.qn - b.qn),
-    }))
-    .filter((group) => group.options.length > 0);
+  const groups = new Map<MediaFormat, QualityOption[]>();
+  for (const option of options.value) {
+    if (!option.format) continue;
+    const group = groups.get(option.format) ?? [];
+    group.push(option);
+    groups.set(option.format, group);
+  }
+  return mediaFormats.flatMap((format) => {
+    const entries = groups.get(format);
+    return entries
+      ? [{ format, label: format.toUpperCase(), options: entries }]
+      : [];
+  });
 });
 const loading = computed(() =>
   props.mode === "bilibili"
@@ -139,9 +95,10 @@ const placeholder = computed(() => {
   return props.qualityQn === null ? "—" : "请选择清晰度";
 });
 function setQuality(event: Event) {
-  const option = options.value.find(
-    ({ id }) => id === (event.target as HTMLSelectElement).value,
-  );
+  const select = event.currentTarget as HTMLSelectElement;
+  const option = options.value.find(({ id }) => id === select.value);
+  // 等起播确认再改变选中项。回退到原格式时，实际值不会触发重新渲染。
+  select.value = selectedQuality.value;
   if (option) emit("quality", { qn: option.qn, format: option.format });
 }
 function refresh() {
@@ -153,7 +110,9 @@ function refresh() {
 <template>
   <div class="playback-options">
     <div class="option-row">
-      <label :for="qualityId">清晰度</label>
+      <label :for="qualityId">{{
+        mode === "bilibili" ? "清晰度" : "清晰度与格式"
+      }}</label>
       <div class="select-control quality-select">
         <select
           :id="qualityId"
