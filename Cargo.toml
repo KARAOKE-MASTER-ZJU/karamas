@@ -2,6 +2,12 @@
 members = ["app/src-tauri", "karamas_core"]
 resolver = "3"
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 opt-level = "s"
 lto = "off"
