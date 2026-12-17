@@ -1,6 +1,6 @@
 //! A 站视频页和当前分 P 的 HLS 点播源。
 use super::{
-    DirectMedia,
+    DirectMedia, MediaQuality,
     http::{self, fetch, invalid},
 };
 use crate::{
@@ -71,8 +71,20 @@ fn quality(label: &str) -> Option<Quality> {
     })
 }
 
-fn representation(item: &Value) -> Option<(Quality, Vec<Url>)> {
-    let quality = quality(item["qualityType"].as_str()?)?;
+struct Representation {
+    quality: Quality,
+    label: String,
+    urls: Vec<Url>,
+}
+
+fn representation(item: &Value) -> Option<Representation> {
+    let name = item["qualityType"].as_str()?;
+    let quality = quality(name)?;
+    let label = item["qualityLabel"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(name)
+        .to_owned();
     let urls: Vec<_> = std::iter::once(&item["url"])
         .chain(item["backupUrl"].as_array().into_iter().flatten())
         .filter_map(|value| Url::parse(value.as_str()?).ok())
@@ -82,7 +94,11 @@ fn representation(item: &Value) -> Option<(Quality, Vec<Url>)> {
                 && url.password().is_none()
         })
         .collect();
-    (!urls.is_empty()).then_some((quality, urls))
+    (!urls.is_empty()).then_some(Representation {
+        quality,
+        label,
+        urls,
+    })
 }
 
 fn video_info(html: &str) -> io::Result<Value> {
@@ -105,7 +121,7 @@ fn video_info(html: &str) -> io::Result<Value> {
 }
 
 impl Video {
-    fn parse_page(&self, html: &str, preferred: Quality) -> io::Result<(u32, Quality, Vec<Url>)> {
+    fn parse_page(&self, html: &str) -> io::Result<(u32, Vec<Representation>)> {
         let info = video_info(html)?;
         let current = &info["currentVideoInfo"];
         let part = &info["videoList"][self.part - 1];
@@ -131,16 +147,48 @@ impl Video {
                 .ok_or_else(|| invalid("A 站视频缺少播放信息"))?,
         )
         .map_err(|_| invalid("A 站视频播放信息无效"))?;
-        let (quality, urls) = playback["adaptationSet"][0]["representation"]
+        let items: Vec<_> = playback["adaptationSet"][0]["representation"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(representation)
-            .min_by_key(|(quality, _)| {
-                (quality.as_qn().abs_diff(preferred.as_qn()), quality.as_qn())
+            .collect();
+        if items.is_empty() {
+            return Err(invalid("A 站视频没有可用的 HLS 地址"));
+        }
+        Ok((duration_secs, items))
+    }
+
+    async fn representations(
+        &self,
+        client: &reqwest::Client,
+    ) -> io::Result<(u32, Vec<Representation>)> {
+        let (_, body) = fetch(client, &self.url, REFERER, 4 * 1024 * 1024).await?;
+        let html = std::str::from_utf8(&body).map_err(|_| invalid("A 站页面不是 UTF-8"))?;
+        self.parse_page(html)
+    }
+
+    pub(super) async fn qualities(
+        &self,
+        client: &reqwest::Client,
+    ) -> io::Result<Vec<MediaQuality>> {
+        let (_, items) = self.representations(client).await?;
+        Ok(items
+            .into_iter()
+            .map(|item| MediaQuality::vod(item.quality.as_qn(), item.label, true))
+            .collect())
+    }
+
+    fn choose(items: Vec<Representation>, preferred: Quality) -> io::Result<Representation> {
+        items
+            .into_iter()
+            .min_by_key(|item| {
+                (
+                    item.quality.as_qn().abs_diff(preferred.as_qn()),
+                    item.quality.as_qn(),
+                )
             })
-            .ok_or_else(|| invalid("A 站视频没有可用的 HLS 地址"))?;
-        Ok((duration_secs, quality, urls))
+            .ok_or_else(|| invalid("A 站视频没有可用的 HLS 地址"))
     }
 
     pub(crate) async fn prepare_session(
@@ -167,9 +215,8 @@ impl Video {
     }
 
     async fn resolve(&self, client: &reqwest::Client, preferred: Quality) -> io::Result<Resolved> {
-        let (_, body) = fetch(client, &self.url, REFERER, 4 * 1024 * 1024).await?;
-        let html = std::str::from_utf8(&body).map_err(|_| invalid("A 站页面不是 UTF-8"))?;
-        let (duration_secs, quality, urls) = self.parse_page(html, preferred)?;
+        let (duration_secs, items) = self.representations(client).await?;
+        let Representation { quality, urls, .. } = Self::choose(items, preferred)?;
         let mut last_error = invalid("A 站视频没有可用的 HLS 地址");
         for url in urls {
             match fetch(client, &url, REFERER, MAX_PLAYLIST_BYTES).await {
@@ -223,7 +270,7 @@ mod tests {
             .unwrap();
         let play = serde_json::json!({"adaptationSet":[{"representation":[
             {"qualityType":"1080p", "height":1920, "url":"https://cdn.example/high.m3u8"},
-            {"qualityType":"540p", "url":"https://cdn.example/main.m3u8?pkey=a%2Bb+c&safety_id=4",
+            {"qualityType":"540p", "qualityLabel":"540P 清晰", "url":"https://cdn.example/main.m3u8?pkey=a%2Bb+c&safety_id=4",
              "backupUrl":["file:///invalid", "https://backup.example/low.m3u8?pkey=b%3D"]},
             {"qualityType":"360p", "url":"https://cdn.example/low.m3u8"}
         ]}]});
@@ -235,7 +282,13 @@ mod tests {
         });
         let html =
             format!("<script>window.pageInfo = window.videoInfo = {info}; other({{}});</script>");
-        let (seconds, quality, urls) = video.parse_page(&html, Quality::P480).unwrap();
+        let (seconds, items) = video.parse_page(&html).unwrap();
+        let Representation {
+            quality,
+            label,
+            urls,
+        } = Video::choose(items, Quality::P480).unwrap();
+        assert_eq!(label, "540P 清晰");
         assert_eq!(seconds, 34);
         assert_eq!(quality, Quality::P480);
         assert_eq!(
@@ -246,12 +299,14 @@ mod tests {
             ]
         );
         assert_eq!(
-            video.parse_page(&html, Quality::P720P60).unwrap().1,
+            Video::choose(video.parse_page(&html).unwrap().1, Quality::P720P60)
+                .unwrap()
+                .quality,
             Quality::P1080
         );
         let wrong_part = parse_url("https://www.acfun.cn/v/ac123_1")
             .unwrap()
             .unwrap();
-        assert!(wrong_part.parse_page(&html, Quality::P480).is_err());
+        assert!(wrong_part.parse_page(&html).is_err());
     }
 }

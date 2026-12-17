@@ -525,6 +525,7 @@ fn format_name(format: MediaFormat) -> &'static str {
         MediaFormat::Mp4 => "mp4",
         MediaFormat::Dash => "dash",
         MediaFormat::Hls => "hls",
+        MediaFormat::Ts => "ts",
     }
 }
 

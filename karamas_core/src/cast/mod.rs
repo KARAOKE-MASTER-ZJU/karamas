@@ -35,11 +35,12 @@ pub struct Capabilities {
     pub hardware_progress: bool,
 }
 
-/// B站清晰度。数值沿用 `/x/tv/stream/cmd` 接口定义的协议常量（qn），
+/// 媒体清晰度。除无分档的原始地址外，数值沿用 `/x/tv/stream/cmd` 接口定义的协议常量（qn），
 /// 网络请求传递对应的 u32，Rust 内部用枚举校验合法档位。
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quality {
+    Original = 0,
     P240 = 6,
     P360 = 16,
     P480 = 32,
@@ -92,6 +93,7 @@ impl Quality {
 
     pub fn label(self) -> &'static str {
         match self {
+            Quality::Original => "原始",
             Quality::P240 => "240P 极速",
             Quality::P360 => "360P 流畅",
             Quality::P480 => "480P 标清",
@@ -128,9 +130,57 @@ pub enum MediaFormat {
     Mp4,
     Dash,
     Hls,
+    Ts,
 }
 
-/// 原模式优先，没有候选时按 MP4、DASH、HLS 的顺序选择其他模式。
+impl MediaFormat {
+    const ORDER: [Self; 4] = [Self::Mp4, Self::Dash, Self::Ts, Self::Hls];
+}
+
+/// 顺序同时用于展示和回退，用户显式选择的可用格式优先。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MediaMode {
+    Local,
+    Proxy { hls: bool },
+    Direct { hls: bool },
+}
+
+impl MediaMode {
+    pub fn dlna() -> Self {
+        let hls = dlna::settings::get_dlna_hls_direct();
+        if dlna::settings::get_dlna_direct() {
+            Self::Direct { hls }
+        } else {
+            Self::Proxy { hls }
+        }
+    }
+
+    pub fn formats(self) -> &'static [MediaFormat] {
+        use MediaFormat::*;
+        match self {
+            Self::Local => &[Mp4, Dash, Hls],
+            Self::Proxy { hls: true } => &MediaFormat::ORDER,
+            Self::Proxy { hls: false } => &[Mp4, Dash, Ts],
+            Self::Direct { hls: true } => &[Mp4, Hls],
+            Self::Direct { hls: false } => &[Mp4],
+        }
+    }
+
+    pub(crate) fn unavailable(self) -> &'static str {
+        match self {
+            Self::Direct { hls: false } => {
+                "直连模式没有可用格式，请开启媒体反向代理或「HLS 播放（实验性）」"
+            }
+            Self::Direct { hls: true } => "此视频无法直连，请开启媒体反向代理",
+            Self::Proxy { hls: false } => {
+                "此视频没有可用的代理格式，请开启「HLS 播放（实验性）」后重试"
+            }
+            _ => "当前播放模式没有可用的媒体格式",
+        }
+    }
+}
+
+/// 原模式优先，没有候选时按 MP4、DASH、TS、HLS 的顺序选择其他模式。
 /// 每种模式都优先选择不高于目标的最高档，只有更高档时选择其中最低档。
 pub fn select_media_quality(
     preferred: (Quality, MediaFormat),
@@ -140,11 +190,11 @@ pub fn select_media_quality(
         let mode_priority = if point.1 == preferred.1 {
             0
         } else {
-            match point.1 {
-                MediaFormat::Mp4 => 1,
-                MediaFormat::Dash => 2,
-                MediaFormat::Hls => 3,
-            }
+            MediaFormat::ORDER
+                .iter()
+                .position(|&f| f == point.1)
+                .unwrap()
+                + 1
         };
         (
             mode_priority,

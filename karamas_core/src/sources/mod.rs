@@ -3,6 +3,9 @@ pub(crate) mod acfun;
 pub mod bilibili;
 pub(crate) mod http;
 pub mod live;
+mod qualities;
+pub(crate) use qualities::available_qualities;
+pub use qualities::{MediaQuality, get_media_qualities};
 pub mod youtube;
 
 use crate::cast::{MediaFormat, Quality};

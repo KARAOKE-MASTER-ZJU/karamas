@@ -30,6 +30,7 @@ pub use engine::{
 pub use error::CoreError;
 pub use lan::{LanNetwork, set_lan_networks};
 pub use media::server::SharedState;
+pub use sources::{MediaQuality, get_media_qualities};
 
 // 单元测试由独立进程运行，启动时安装与应用相同的 provider。
 #[cfg(test)]

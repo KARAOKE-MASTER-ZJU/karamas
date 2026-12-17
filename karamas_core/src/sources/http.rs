@@ -1,7 +1,10 @@
 //! 根据 HTTP 响应识别本地播放源，URL 只用作资源地址。
-use super::live::{self, Resolved};
+use super::{
+    MediaQuality,
+    live::{self, Resolved},
+};
 use crate::{
-    cast::Quality,
+    cast::{MediaFormat, Quality},
     media::hls::playlist::{self, MAX_PLAYLIST_BYTES, VodPlaylist},
 };
 use futures_util::StreamExt;
@@ -72,11 +75,28 @@ pub(crate) enum Source {
     Vod(VodPlaylist),
 }
 
-pub(crate) async fn resolve(
-    client: &reqwest::Client,
-    value: &str,
-    quality: Quality,
-) -> io::Result<Source> {
+enum Input {
+    Media(Source),
+    Playlist {
+        root: Url,
+        body: Vec<u8>,
+        referer: String,
+    },
+}
+
+fn direct_format(url: &Url) -> Option<MediaFormat> {
+    match url.path().rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "mp4" | "m4v" => Some(MediaFormat::Mp4),
+        "ts" => Some(MediaFormat::Ts),
+        _ => None,
+    }
+}
+
+pub(crate) fn original_format(value: &str) -> Option<MediaFormat> {
+    direct_format(&Url::parse(value).ok()?)
+}
+
+async fn probe(client: &reqwest::Client, value: &str) -> io::Result<Input> {
     let url = Url::parse(value).map_err(|_| invalid("媒体地址无效"))?;
     let url = media_url(&url, value)?;
     let referer = format!("{}/", url.origin().ascii_serialization());
@@ -105,7 +125,9 @@ pub(crate) async fn resolve(
         .to_ascii_lowercase();
     if matches!(content_type.as_str(), "text/html" | "application/xhtml+xml") {
         let body = read_body(response, 4 * 1024 * 1024).await?;
-        return live::resolve_page(&effective, &body).map(Source::Live);
+        return live::resolve_page(&effective, &body)
+            .map(Source::Live)
+            .map(Input::Media);
     }
     // 只读识别所需的数据头，直播和大文件都不等待完整下载。
     let mut prefix = Vec::with_capacity(9);
@@ -121,7 +143,7 @@ pub(crate) async fn resolve(
         prefix.extend_from_slice(&chunk);
     }
     if prefix.starts_with(b"FLV\x01") {
-        return Ok(Source::Flv { url, filesize });
+        return Ok(Input::Media(Source::Flv { url, filesize }));
     }
     if prefix.starts_with(b"#EXTM3U")
         || prefix.starts_with(b"\xef\xbb\xbf#EXTM3U")
@@ -134,12 +156,115 @@ pub(crate) async fn resolve(
             .checked_sub(prefix.len())
             .ok_or_else(|| invalid("HLS 清单过大"))?;
         prefix.extend_from_slice(&read_body(response, remaining).await?);
-        return resolve_hls(client, effective, &prefix, referer, quality).await;
+        return Ok(Input::Playlist {
+            root: effective,
+            body: prefix,
+            referer,
+        });
     }
     if prefix.get(4..8) == Some(b"ftyp") {
-        return Ok(Source::Mp4(url));
+        return Ok(Input::Media(Source::Mp4(url)));
     }
-    Ok(Source::Native(url))
+    Ok(Input::Media(Source::Native(url)))
+}
+
+fn text(bytes: &[u8]) -> io::Result<&str> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| invalid("HLS 清单不是 UTF-8"))?
+        .trim_start_matches('\u{feff}');
+    if !text.starts_with("#EXTM3U") {
+        return Err(invalid("媒体源没有返回 HLS 清单"));
+    }
+    Ok(text)
+}
+
+pub(crate) async fn resolve(
+    client: &reqwest::Client,
+    value: &str,
+    quality: Quality,
+) -> io::Result<Source> {
+    match probe(client, value).await? {
+        Input::Media(source) => Ok(source),
+        Input::Playlist {
+            root,
+            body,
+            referer,
+        } => resolve_hls(client, root, &body, referer, quality).await,
+    }
+}
+
+pub(super) async fn qualities(
+    client: &reqwest::Client,
+    song: &str,
+) -> io::Result<Vec<MediaQuality>> {
+    if let Some(format) = original_format(song) {
+        return Ok(vec![MediaQuality::original(format)]);
+    }
+    let (root, body, referer) = match probe(client, song).await? {
+        Input::Media(Source::Mp4(_)) => return Ok(vec![MediaQuality::original(MediaFormat::Mp4)]),
+        Input::Media(_) => return Ok(Vec::new()),
+        Input::Playlist {
+            root,
+            body,
+            referer,
+        } => (root, body, referer),
+    };
+    let master = text(&body)?;
+    let variants = playlist::variants(master)?;
+    if variants.is_empty() {
+        if !playlist::is_vod(master) {
+            return Ok(Vec::new());
+        }
+        let vod = VodPlaylist::parse(root, master.into(), referer, Quality::Original)?;
+        return Ok(vec![MediaQuality::vod(
+            0,
+            "原始".into(),
+            vod.segments.is_some(),
+        )]);
+    }
+    let mut items = Vec::new();
+    let mut last_error = None;
+    let requests: Vec<_> = variants
+        .into_iter()
+        .map(|v| (media_url(&root, v.uri), v.quality, v.height, v.separate))
+        .collect();
+    let mut requests = futures_util::stream::iter(requests)
+        .map(|(url, quality, height, separate)| {
+            let client = client.clone();
+            let referer = referer.clone();
+            async move {
+                let (url, body) = fetch(&client, &url?, &referer, MAX_PLAYLIST_BYTES).await?;
+                let media = text(&body)?;
+                if !playlist::is_vod(media) {
+                    return Ok(None);
+                }
+                let vod = VodPlaylist::parse(url, media.into(), referer, quality)?;
+                let label = match quality {
+                    Quality::Original => "原始".into(),
+                    Quality::P720P60 | Quality::P1080P60 => format!("{height}P60"),
+                    _ => format!("{height}P"),
+                };
+                Ok(Some(MediaQuality::vod(
+                    quality.as_qn(),
+                    label,
+                    !separate && vod.segments.is_some(),
+                )))
+            }
+        })
+        .buffered(4);
+    while let Some(result) = requests.next().await {
+        match result {
+            Ok(Some(item)) => items.push(item),
+            Ok(None) => {}
+            Err(error) => last_error = Some(error),
+        }
+    }
+    if items.is_empty()
+        && let Some(error) = last_error
+    {
+        return Err(error);
+    }
+    Ok(items)
 }
 
 pub(super) async fn resolve_hls(
@@ -149,16 +274,6 @@ pub(super) async fn resolve_hls(
     referer: String,
     preferred: Quality,
 ) -> io::Result<Source> {
-    fn text(bytes: &[u8]) -> io::Result<&str> {
-        let text = std::str::from_utf8(bytes)
-            .map_err(|_| invalid("HLS 清单不是 UTF-8"))?
-            .trim_start_matches('\u{feff}');
-        if !text.starts_with("#EXTM3U") {
-            return Err(invalid("媒体源没有返回 HLS 清单"));
-        }
-        Ok(text)
-    }
-
     let master = text(body)?;
     let (url, playlist, quality, retained_master) =
         match playlist::select_variant(master, preferred)? {

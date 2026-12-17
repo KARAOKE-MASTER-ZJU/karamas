@@ -276,6 +276,29 @@ pub async fn set_quality_core(quality: cast::Quality) -> Result<cast::Quality, C
     Ok(quality)
 }
 
+impl EngineContext {
+    /// 同一首歌的能力随代理、HLS 开关变化，过滤时读取当前设备配置。
+    pub async fn media_qualities(
+        &self,
+        song: &str,
+    ) -> Result<Vec<crate::sources::MediaQuality>, String> {
+        let mode = match self.caster.kind() {
+            cast::CasterKind::Local => cast::MediaMode::Local,
+            cast::CasterKind::Dlna => cast::MediaMode::dlna(),
+            cast::CasterKind::Bilibili => return Ok(Vec::new()),
+        };
+        if self.caster.is_live() {
+            return Ok(Vec::new());
+        }
+        let items = crate::sources::get_media_qualities(song).await?;
+        crate::sources::available_qualities(
+            &items,
+            mode,
+            self.caster.get_quality().ok().map(|q| q.as_qn()),
+        )
+    }
+}
+
 /// 同时切换清晰度和取源方式，并返回生效后的选项。
 pub async fn set_media_quality_core(
     quality: cast::Quality,

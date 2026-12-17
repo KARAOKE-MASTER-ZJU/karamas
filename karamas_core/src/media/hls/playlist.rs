@@ -29,11 +29,15 @@ pub(crate) fn is_vod(text: &str) -> bool {
 pub(crate) struct Variant<'a> {
     pub uri: &'a str,
     pub quality: Quality,
+    pub height: u32,
+    pub separate: bool,
+    bandwidth: u64,
+    attrs: &'a str,
     // 有独立音轨、字幕或会话密钥时，播放器还需要主清单里的关联信息。
     pub master: Option<String>,
 }
 
-pub(crate) fn select_variant(text: &str, preferred: Quality) -> io::Result<Option<Variant<'_>>> {
+pub(crate) fn variants(text: &str) -> io::Result<Vec<Variant<'_>>> {
     let mut pending = None;
     let mut variants = Vec::new();
     let mut keep_master = false;
@@ -68,24 +72,62 @@ pub(crate) fn select_variant(text: &str, preferred: Quality) -> io::Result<Optio
     if pending.is_some() {
         return Err(invalid("HLS 主清单缺少媒体地址"));
     }
-    let target = preferred.target_height();
-    let Some((height, _, attrs, uri)) = variants
+    let mut variants: Vec<_> = variants
         .into_iter()
-        .min_by_key(|(h, b, ..)| (*h == 0, *h > target, h.abs_diff(target), Reverse(*b)))
-    else {
+        .map(|(height, bandwidth, attrs, uri)| {
+            let high_fps = attrs
+                .split(',')
+                .find_map(|a| a.trim().strip_prefix("FRAME-RATE="))
+                .and_then(|s| s.parse::<f32>().ok())
+                .is_some_and(|fps| fps > 48.0);
+            let quality = match height {
+                0 => Quality::Original,
+                1..=240 => Quality::P240,
+                241..=360 => Quality::P360,
+                361..=540 => Quality::P480,
+                541..=720 if high_fps => Quality::P720P60,
+                541..=720 => Quality::P720,
+                721..=1080 if high_fps => Quality::P1080P60,
+                721..=1080 => Quality::P1080,
+                1081..=2160 => Quality::P4K,
+                _ => Quality::P8K,
+            };
+            Variant {
+                uri,
+                quality,
+                height,
+                bandwidth,
+                attrs,
+                separate: keep_master,
+                master: None,
+            }
+        })
+        .collect();
+    // 遥控协议用 qn 和格式标识一项，同一档位优先提供码率较高的版本。
+    variants.sort_by_key(|v| (v.quality.as_qn(), Reverse(v.bandwidth)));
+    variants.dedup_by_key(|v| v.quality);
+    Ok(variants)
+}
+
+pub(crate) fn select_variant(text: &str, preferred: Quality) -> io::Result<Option<Variant<'_>>> {
+    let target = preferred.target_height();
+    let Some(mut selected) = variants(text)?.into_iter().min_by_key(|v| {
+        (
+            v.quality != preferred,
+            v.height == 0,
+            v.height > target,
+            v.height.abs_diff(target),
+            Reverse(v.bandwidth),
+        )
+    }) else {
         return Ok(None);
     };
-    let quality = match height {
-        0 => preferred,
-        1..=240 => Quality::P240,
-        241..=360 => Quality::P360,
-        361..=540 => Quality::P480,
-        541..=720 => Quality::P720,
-        721..=1080 => Quality::P1080,
-        1081..=2160 => Quality::P4K,
-        _ => Quality::P8K,
-    };
-    let master = keep_master.then(|| {
+    if selected.quality == Quality::Original {
+        selected.quality = preferred;
+    }
+    selected.master = selected.separate.then(|| {
+        let attrs = selected.attrs;
+        let uri = selected.uri;
         let mut out = String::new();
         for line in text.lines().map(str::trim) {
             if line.starts_with('#') && !line.starts_with("#EXT-X-STREAM-INF:") {
@@ -96,11 +138,7 @@ pub(crate) fn select_variant(text: &str, preferred: Quality) -> io::Result<Optio
         out.push_str(&format!("#EXT-X-STREAM-INF:{attrs}\n{uri}\n"));
         out
     });
-    Ok(Some(Variant {
-        uri,
-        quality,
-        master,
-    }))
+    Ok(Some(selected))
 }
 
 impl VodPlaylist {
