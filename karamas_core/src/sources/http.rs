@@ -337,6 +337,7 @@ pub(super) async fn resolve_hls(
         vod.url = root;
         vod.text = master;
         vod.segments = None;
+        vod.first_ts = None;
     }
     Ok(Source::Vod(vod))
 }

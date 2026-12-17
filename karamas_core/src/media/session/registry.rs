@@ -141,6 +141,7 @@ impl MediaSessions {
             stopped: watch::channel(false).0,
             ready: OnceCell::new(),
             live_source: OnceCell::new(),
+            ts_delay: Default::default(),
             warmup: Mutex::new(None),
             audio_delay_ms,
         });

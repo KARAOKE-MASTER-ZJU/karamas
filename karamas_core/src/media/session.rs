@@ -3,6 +3,7 @@ use crate::{
     cast::{MediaFormat, Quality},
     media::{
         cache::SongCache,
+        hls::ts_delay::TsDelay,
         virtual_file::{MPEG_TS, VirtualFile},
     },
 };
@@ -111,20 +112,30 @@ pub struct MediaSession {
     live_source: OnceCell<Option<crate::sources::live::Resolved>>,
     warmup: Mutex<Option<tokio::task::JoinHandle<()>>>,
     audio_delay_ms: i32,
+    ts_delay: std::sync::OnceLock<Arc<TsDelay>>,
 }
 impl MediaSession {
+    pub(crate) fn ts_delay(&self) -> Option<Arc<TsDelay>> {
+        self.ts_delay
+            .get()
+            .filter(|_| self.audio_delay_ms != 0)
+            .cloned()
+    }
+
     pub fn audio_delay_ms(&self) -> Option<i32> {
         let media = self.ready.get()?;
+        if self.hls_direct && !self.is_live() {
+            return None;
+        }
         match media.as_ref() {
             SessionMedia::Seekable { file, .. } if file.mime != MPEG_TS => {
                 Some(self.audio_delay_ms)
             }
+            SessionMedia::Seekable { .. } | SessionMedia::VodHls(_) => {
+                self.ts_delay.get().map(|_| self.audio_delay_ms)
+            }
             SessionMedia::Mp4(_) => Some(0),
-            SessionMedia::Hls(_) => Some(if self.hls_direct {
-                0
-            } else {
-                self.audio_delay_ms
-            }),
+            SessionMedia::Hls(_) => Some(self.audio_delay_ms),
             SessionMedia::Live(media) if media.supports_audio_delay() => Some(self.audio_delay_ms),
             _ => None,
         }

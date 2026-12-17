@@ -92,10 +92,13 @@ pub(super) fn layout(
     Ok((file, sources))
 }
 
-pub(crate) async fn prepare(
-    client: &reqwest::Client,
-    vod: &VodPlaylist,
-) -> Option<(VirtualFile, Vec<RemoteSource>)> {
+pub(crate) struct Prepared {
+    pub file: VirtualFile,
+    pub sources: Vec<RemoteSource>,
+    pub aligned: bool,
+}
+
+pub(crate) async fn prepare(client: &reqwest::Client, vod: &VodPlaylist) -> Option<Prepared> {
     let segments = vod.segments.as_deref()?;
     // 每个请求只写自己的位置，任何请求失败或超时都会取消其余请求。
     let mut lengths = vec![0; segments.len()];
@@ -107,7 +110,16 @@ pub(crate) async fn prepare(
         });
     match tokio::time::timeout(PREPARE_TIMEOUT, probe).await {
         Ok(Ok(())) => match layout(segments, &lengths) {
-            Ok(prepared) => return Some(prepared),
+            Ok((file, sources)) => {
+                return Some(Prepared {
+                    file,
+                    sources,
+                    // 未对齐的分片仍可按原始字节拼接，但不能按 TS 包改写时间戳。
+                    aligned: lengths
+                        .iter()
+                        .all(|n| n.is_multiple_of(super::ts_delay::PACKET)),
+                });
+            }
             Err(error) => log::debug!("TS 字节映射失败，改用 HLS：{error}"),
         },
         Ok(Err(error)) => log::debug!("读取 TS 分片长度失败，改用 HLS：{error}"),

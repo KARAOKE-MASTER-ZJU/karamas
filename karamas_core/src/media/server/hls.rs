@@ -110,9 +110,13 @@ pub(super) async fn serve_track_with_referer(
     .header("Referer", referer)
     .header("User-Agent", upstream::user_agent(url))
     .header("Accept-Encoding", "identity");
-    for name in ["Range", "If-Range"] {
-        if let Some(value) = req.headers().get(name) {
-            request = request.header(name, value.as_bytes());
+    let delay = session.ts_delay();
+    // 有偏移时由本地按包改写并截取，不能把截断的 PES 头直接交给改写器。
+    if delay.is_none() {
+        for name in ["Range", "If-Range"] {
+            if let Some(value) = req.headers().get(name) {
+                request = request.header(name, value.as_bytes());
+            }
         }
     }
     let upstream = tokio::select! {
@@ -122,6 +126,12 @@ pub(super) async fn serve_track_with_referer(
             actix_web::error::ErrorBadGateway(error.without_url())
         })?,
     };
+    if req.method() == Method::GET
+        && upstream.status() == reqwest::StatusCode::OK
+        && let Some(delay) = delay
+    {
+        return super::ts::serve(req, session, upstream, delay).await;
+    }
     let status = actix_web::http::StatusCode::from_u16(upstream.status().as_u16())
         .map_err(actix_web::error::ErrorBadGateway)?;
     let mut response = HttpResponse::build(status);

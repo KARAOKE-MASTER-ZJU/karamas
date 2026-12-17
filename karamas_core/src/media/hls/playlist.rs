@@ -20,6 +20,7 @@ pub(crate) struct VodPlaylist {
     pub quality: Quality,
     pub duration_secs: u32,
     pub segments: Option<Vec<Segment>>,
+    pub first_ts: Option<Url>,
 }
 
 pub(crate) fn is_vod(text: &str) -> bool {
@@ -154,7 +155,8 @@ impl VodPlaylist {
         let mut segments = Vec::new();
         let mut total = Duration::ZERO;
         let mut duration = None;
-        let mut can_join = true;
+        let mut clear_ts = true;
+        let mut continuous = true;
         for line in text.lines().map(str::trim).filter(|s| !s.is_empty()) {
             if let Some(info) = line.strip_prefix("#EXTINF:") {
                 let secs = info
@@ -170,22 +172,23 @@ impl VodPlaylist {
                     return Err(invalid("HLS 分片时长或地址无效"));
                 }
             } else if line.starts_with('#') {
-                // 字节范围、缺片和不连续的时间轴都不能按完整文件顺序拼接。
+                // 不连续的时间轴仍可逐片改写，但不能直接拼接。
                 if matches!(
                     line.split(':').next().unwrap_or_default(),
                     "#EXT-X-KEY"
                         | "#EXT-X-MAP"
-                        | "#EXT-X-DISCONTINUITY"
                         | "#EXT-X-BYTERANGE"
                         | "#EXT-X-GAP"
                         | "#EXT-X-I-FRAMES-ONLY"
                 ) {
-                    can_join = false;
+                    clear_ts = false;
+                } else if line == "#EXT-X-DISCONTINUITY" {
+                    continuous = false;
                 }
             } else {
                 let segment_url = media_url(&url, line)?;
                 let name = segment_url.path().rsplit('/').next().unwrap_or_default();
-                can_join &= !name.contains('.') || name.to_ascii_lowercase().ends_with(".ts");
+                clear_ts &= !name.contains('.') || name.to_ascii_lowercase().ends_with(".ts");
                 segments.push(Segment {
                     url: segment_url,
                     start: total,
@@ -209,7 +212,8 @@ impl VodPlaylist {
             referer,
             quality,
             duration_secs,
-            segments: can_join.then_some(segments),
+            first_ts: clear_ts.then(|| segments[0].url.clone()),
+            segments: (clear_ts && continuous).then_some(segments),
         })
     }
 }
@@ -245,7 +249,12 @@ mod tests {
             media::session::{MediaSessions, SessionMedia},
         };
         let sessions = MediaSessions::default();
-        let client = reqwest::Client::new();
+        // 不连续的 TS 仍可探测声音偏移。此处只验证格式回退，不访问网络。
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve_to_addrs("cdn.example", &[])
+            .build()
+            .unwrap();
         let url = "https://cdn.example/vod/index.m3u8";
         for (tag, segment) in [
             ("#EXT-X-KEY:METHOD=AES-128,URI=\"key\"", "a.ts"),

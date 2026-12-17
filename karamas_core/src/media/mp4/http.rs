@@ -1,6 +1,7 @@
 //! 虚拟文件的 HTTP 响应，Range 偏移量相对于完整输出文件。
 use crate::{
     media::cache::{BLOCK_BYTES, SongCache},
+    media::hls::ts_delay::{self, TsDelay},
     media::virtual_file::{MPEG_TS, ReadPart, VirtualFile},
 };
 use actix_web::{HttpRequest, HttpResponse, http::Method};
@@ -71,6 +72,16 @@ pub fn serve(
     cache: Arc<SongCache>,
     generation: u64,
 ) -> HttpResponse {
+    serve_with_delay(req, file, cache, generation, None)
+}
+
+pub(crate) fn serve_with_delay(
+    req: &HttpRequest,
+    file: Arc<VirtualFile>,
+    cache: Arc<SongCache>,
+    generation: u64,
+    delay: Option<Arc<TsDelay>>,
+) -> HttpResponse {
     if req.method() != Method::GET && req.method() != Method::HEAD {
         return HttpResponse::MethodNotAllowed()
             .insert_header(("Allow", "GET, HEAD"))
@@ -139,12 +150,17 @@ pub fn serve(
     // Poll ahead across interleaved video/audio samples, while preserving exact
     // output order. The source cache deduplicates identical block requests and
     // bounds network concurrency. Dropping this stream cancels its read-ahead.
-    let parts = parts.into_iter().flat_map(|part| {
+    let read_limit = if delay.is_some() {
+        ts_delay::READ_BYTES
+    } else {
+        BLOCK_BYTES
+    };
+    let parts = parts.into_iter().flat_map(move |part| {
         let mut part = Some(part);
         std::iter::from_fn(move || match part.take()? {
             ReadPart::Header(r) => Some(ReadPart::Header(r)),
             ReadPart::Source { source, range } => {
-                let end = range.end.min(range.start.saturating_add(BLOCK_BYTES));
+                let end = range.end.min(range.start.saturating_add(read_limit));
                 if end < range.end {
                     part = Some(ReadPart::Source {
                         source,
@@ -169,10 +185,14 @@ pub fn serve(
         .map(move |part| {
             let cache = cache.clone();
             let file = file.clone();
+            let delay = delay.clone();
             async move {
                 match part {
                     ReadPart::Header(range) => Ok(file.prefix.slice(range)),
-                    ReadPart::Source { source, range } => cache.read(source, range).await,
+                    ReadPart::Source { source, range } => match delay {
+                        Some(delay) => delay.read(&cache,source,range).await,
+                        None => cache.read(source, range).await,
+                    },
                 }
             }
         })

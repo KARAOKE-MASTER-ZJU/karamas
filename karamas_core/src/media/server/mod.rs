@@ -3,6 +3,7 @@ mod hls;
 mod lifecycle;
 mod routes;
 mod stream;
+mod ts;
 
 pub(crate) use lifecycle::{DiagnosticServer, start_diagnostic};
 pub(crate) use lifecycle::{start, stop};

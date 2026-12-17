@@ -4,7 +4,7 @@ use crate::{
     cast::{MediaFormat, Quality, format_order, select_media_quality},
     media::{
         cache::{RemoteSource, SongCache},
-        hls::{HlsProxy, playlist::VodPlaylist, ts},
+        hls::{HlsProxy, playlist::VodPlaylist, ts, ts_delay::TsDelay},
         mp4::dash,
         virtual_file::VirtualFile,
     },
@@ -187,11 +187,18 @@ impl MediaSession {
     ) -> io::Result<SessionMedia> {
         let mut error = io::Error::other("当前模式没有可用的点播格式，请开启 HLS 播放");
         for format in format_order(self.format, &self.allowed_formats) {
+            let mut aligned = true;
             let result = match format {
                 MediaFormat::Ts if !self.local && !self.hls_direct => {
                     match ts::prepare(client, &vod).await {
-                        Some((file, sources)) => {
-                            cache_media(client, file, sources, Some(vod.referer.clone()))
+                        Some(prepared) => {
+                            aligned = prepared.aligned;
+                            cache_media(
+                                client,
+                                prepared.file,
+                                prepared.sources,
+                                Some(vod.referer.clone()),
+                            )
                         }
                         None => Err(io::Error::other(
                             "无法拼接 TS，请在设置中开启「HLS 播放（实验性）」后重试",
@@ -204,6 +211,27 @@ impl MediaSession {
             };
             match result {
                 Ok(media) => {
+                    if !self.hls_direct
+                        && aligned
+                        && let Some(first) = &vod.first_ts
+                    {
+                        let delay = match &media {
+                            SessionMedia::Seekable { cache, .. } => {
+                                TsDelay::from_cache(cache, self.audio_delay_ms).await
+                            }
+                            _ => {
+                                TsDelay::from_hls(client, first, &vod.referer, self.audio_delay_ms)
+                                    .await
+                            }
+                        };
+                        // 识别失败不影响播放，也不向界面报告未生效的偏移。
+                        match delay {
+                            Ok(delay) => {
+                                let _ = self.ts_delay.set(Arc::new(delay));
+                            }
+                            Err(error) => log::debug!("此视频不能调整 TS 声音偏移：{error}"),
+                        }
+                    }
                     self.cache_duration(vod.duration_secs).await;
                     self.set_resolved_quality(vod.quality, format);
                     return Ok(media);

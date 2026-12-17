@@ -109,11 +109,12 @@ pub async fn proxy_handler(
                 return Ok(response.body(playlist.to_owned()));
             }
             SessionMedia::Seekable { file, cache } => {
-                return Ok(crate::media::mp4::http::serve(
+                return Ok(crate::media::mp4::http::serve_with_delay(
                     &req,
                     file.clone(),
                     cache.clone(),
                     session.generation,
+                    session.ts_delay(),
                 ));
             }
             SessionMedia::Flv { url, .. } => {
