@@ -209,6 +209,13 @@ impl SongCache {
         reads
     }
 
+    pub(crate) fn source_len(&self, source: usize) -> io::Result<u64> {
+        self.sources
+            .get(source)
+            .map(|s| s.len)
+            .ok_or_else(|| error(io::ErrorKind::InvalidInput, "unknown source"))
+    }
+
     /// Read at most 1MiB of data. Cross-block requests are split internally.
     /// Larger virtual responses should stream these pieces instead of accumulating.
     pub async fn read(&self, source: usize, range: Range<u64>) -> io::Result<Bytes> {

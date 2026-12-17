@@ -2,6 +2,7 @@
 pub(crate) mod playlist;
 mod proxy;
 pub(crate) mod ts;
+pub(crate) mod ts_delay;
 use futures_util::StreamExt;
 pub use proxy::HlsProxy;
 pub(crate) use proxy::Resource;

@@ -55,7 +55,10 @@ async fn segment_size(
         .ok_or_else(|| io::Error::other("分片缺少有效的 Content-Length"))
 }
 
-fn layout(segments: &[Segment], lengths: &[u64]) -> io::Result<(VirtualFile, Vec<RemoteSource>)> {
+pub(super) fn layout(
+    segments: &[Segment],
+    lengths: &[u64],
+) -> io::Result<(VirtualFile, Vec<RemoteSource>)> {
     if segments.is_empty() || lengths.len() != segments.len() {
         return Err(io::Error::other("TS 分片长度不完整"));
     }
