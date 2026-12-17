@@ -25,9 +25,23 @@ export function usePlaybackControls() {
         );
     });
   }
+  // 当前这首已按反代地址发出，关掉反代后要重新投屏才会改用直连。
+  async function recastDirectly() {
+    try {
+      if ((await casting.setDlnaProxyEnabled(false)) === false)
+        notify("反向代理设置已生效，但无法保存本机配置。", "warning");
+    } catch (error) {
+      notify(`设置反向代理失败：${errorMessage(error)}`, "error");
+      return;
+    }
+    if (casting.dlnaProxyEnabled) return;
+    if (casting.playback?.songId) await recast();
+    else notify("已关闭反向代理");
+  }
   return {
     run,
     recast,
+    recastDirectly,
     stopCasting: () => run(casting.stopCasting),
     refreshPlaylist: () => run(casting.refreshPlaylist),
     previousSong: () => run(() => casting.control(castingApi.previousSong)),

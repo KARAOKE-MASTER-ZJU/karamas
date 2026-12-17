@@ -1,12 +1,14 @@
 //! DLNA 设备发现、协议控制和投屏实现。
 mod caster;
 mod controller;
+mod lebo;
 mod playback;
 pub mod settings;
 
 pub use caster::DlnaCaster;
 pub use controller::{DlnaController, DlnaDevice};
 pub(crate) use controller::{didl_lite_metadata, parse_time_secs};
+pub use lebo::is_lebo_bridge;
 
 use crate::error::CoreError;
 

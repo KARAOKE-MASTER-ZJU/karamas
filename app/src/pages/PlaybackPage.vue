@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { RotateCcw, Square } from "@lucide/vue";
-import { computed, ref, toRef } from "vue";
+import { RotateCcw, Square, TriangleAlert } from "@lucide/vue";
+import { computed, ref, toRef, watch } from "vue";
 import { storeToRefs } from "pinia";
 import LocalPlayer from "@/components/playback/LocalPlayer.vue";
 import PlaybackSessionHeader from "@/components/playback/PlaybackSessionHeader.vue";
@@ -12,6 +12,7 @@ import VolumeControl from "@/components/playback/VolumeControl.vue";
 import PlaybackOptions from "@/components/playback/PlaybackOptions.vue";
 import PlaybackOutputControl from "@/components/playback/PlaybackOutputControl.vue";
 import BilibiliPartsControl from "@/components/playback/BilibiliPartsControl.vue";
+import LeboProxyWarningDialog from "@/components/playback/LeboProxyWarningDialog.vue";
 import { useCastingStore } from "@/stores/casting";
 import { usePlaybackOutputStore } from "@/stores/playbackOutput";
 import { usePlaybackControls } from "@/composables/usePlaybackControls";
@@ -57,6 +58,14 @@ const stopDisabled = computed(
     casting.busy ||
     playbackBusy.value,
 );
+const leboWarningOpen = ref(false);
+// 忽略、关闭反代或断开后提示不再成立，弹层随之关闭。
+watch(
+  () => casting.leboBridgeWarning,
+  (warning) => {
+    if (!warning) leboWarningOpen.value = false;
+  },
+);
 function handlePlay() {
   if (playback.value?.castStopped) void controls.recast();
   else void controls.play();
@@ -94,7 +103,19 @@ useVideoLayout(
       aria-labelledby="playing-title"
     >
       <div v-if="!videoOnly" class="playing-header">
-        <h2 id="playing-title">正在播放</h2>
+        <div class="playing-title">
+          <h2 id="playing-title">正在播放</h2>
+          <button
+            v-if="casting.leboBridgeWarning"
+            type="button"
+            class="icon-button lebo-warning-button"
+            aria-label="反向代理兼容提示"
+            aria-haspopup="dialog"
+            @click="leboWarningOpen = true"
+          >
+            <TriangleAlert :size="16" aria-hidden="true" />
+          </button>
+        </div>
         <PlaybackOutputControl
           v-if="activeDevice?.kind === 'local'"
           :selected="playbackOutput.state.target"
@@ -225,6 +246,13 @@ useVideoLayout(
         </div>
       </template>
     </section>
+    <LeboProxyWarningDialog
+      v-if="leboWarningOpen"
+      :busy="casting.changingDlnaProxy"
+      @close="leboWarningOpen = false"
+      @ignore="casting.ignoreLeboBridge()"
+      @recast-directly="controls.recastDirectly()"
+    />
   </div>
 </template>
 
@@ -262,9 +290,32 @@ useVideoLayout(
   gap: 8px;
   margin-bottom: 12px;
 }
-.playing-header > h2 {
+.playing-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.playing-title > h2 {
   flex-shrink: 0;
   margin: 0;
+}
+.lebo-warning-button {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--warning);
+}
+.lebo-warning-button:hover:not(:disabled) {
+  color: var(--warning);
+}
+@media (pointer: coarse) {
+  .lebo-warning-button::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+  }
 }
 .playing-actions {
   display: inline-flex;

@@ -1,4 +1,8 @@
-use karamas_core::cast::{Capabilities, bilibili::BilibiliSession, dlna::DlnaDevice};
+use karamas_core::cast::{
+    Capabilities,
+    bilibili::BilibiliSession,
+    dlna::{DlnaDevice, is_lebo_bridge},
+};
 use serde::{Deserialize, Serialize};
 
 /// 仅传输设备标识，不将 UPnP 协议对象暴露给前端。
@@ -7,13 +11,16 @@ use serde::{Deserialize, Serialize};
 pub struct DlnaDeviceInfo {
     pub name: String,
     pub location: String,
+    /// 本机乐播等投屏 App 的转发端，电视访问不到本机反向代理。
+    pub lebo_bridge: bool,
 }
 
-impl From<DlnaDevice> for DlnaDeviceInfo {
-    fn from(device: DlnaDevice) -> Self {
+impl From<&DlnaDevice> for DlnaDeviceInfo {
+    fn from(device: &DlnaDevice) -> Self {
         Self {
-            name: device.friendly_name,
-            location: device.location,
+            name: device.friendly_name.clone(),
+            location: device.location.clone(),
+            lebo_bridge: is_lebo_bridge(&device.location),
         }
     }
 }

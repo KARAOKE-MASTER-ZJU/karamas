@@ -17,13 +17,10 @@ pub async fn discover_dlna_devices<R: tauri::Runtime>(
 
     Ok(
         karamas_core::discover_devices_with_updates_core(move |device| {
-            let _ = on_device.send(DlnaDeviceInfo {
-                name: device.friendly_name.clone(),
-                location: device.location.clone(),
-            });
+            let _ = on_device.send(device.into());
         })
         .await?
-        .into_iter()
+        .iter()
         .map(Into::into)
         .collect(),
     )
@@ -37,9 +34,8 @@ pub async fn discover_dlna_device<R: tauri::Runtime>(
 ) -> CommandResult<DlnaDeviceInfo> {
     super::session::http_url(&url)?;
     crate::platform::ensure_network_access(&app).await?;
-    Ok(karamas_core::discover_device_from_url_core(url)
-        .await?
-        .into())
+    let device = karamas_core::discover_device_from_url_core(url).await?;
+    Ok((&device).into())
 }
 
 /// 使用调用方提供的会话查询 B站在线投屏设备。

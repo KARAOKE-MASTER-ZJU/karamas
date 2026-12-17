@@ -9,6 +9,8 @@ export interface BilibiliSession {
 export interface DlnaDevice {
   name: string;
   location: string;
+  // 本机乐播等投屏 App 的转发端，电视访问不到本机反向代理。
+  leboBridge: boolean;
 }
 export interface BilibiliDevice {
   name: string;

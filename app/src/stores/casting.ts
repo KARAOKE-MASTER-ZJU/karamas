@@ -81,6 +81,18 @@ export const useCastingStore = defineStore("casting", () => {
   const selectedDevice = ref<CastDevice | null>(null);
   const activeDevice = ref<CastDevice | null>(null);
   const playback = ref<PlaybackState | null>(null);
+  // 乐播转发端只转发控制命令，电视取不到本机反代地址；忽略后本次运行内不再提示。
+  const leboBridgeIgnored = ref(false);
+  const leboBridgeWarning = computed(
+    () =>
+      activeDevice.value?.kind === "dlna" &&
+      activeDevice.value.leboBridge &&
+      dlnaProxyEnabled.value &&
+      !leboBridgeIgnored.value,
+  );
+  function ignoreLeboBridge() {
+    leboBridgeIgnored.value = true;
+  }
   const {
     qualities: mediaQualities,
     loading: mediaQualitiesLoading,
@@ -575,6 +587,8 @@ export const useCastingStore = defineStore("casting", () => {
     selectedDevice,
     activeDevice,
     playback,
+    leboBridgeWarning,
+    ignoreLeboBridge,
     mediaQualities,
     mediaQualitiesLoading,
     mediaQualitiesError,
