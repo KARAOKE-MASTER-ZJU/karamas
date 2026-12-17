@@ -3,7 +3,7 @@ use crate::{
     cast::Quality,
     sources::{
         http::{invalid, media_url},
-        live::{hex_key, target_height},
+        live::hex_key,
     },
 };
 use roxmltree::{Document, Node};
@@ -87,7 +87,7 @@ fn representation(
                         .is_some_and(|mime| mime.starts_with(kind)))
         })
         .ok_or_else(|| invalid("DASH 清单缺少音频或视频轨道"))?;
-    let target = target_height(quality);
+    let target = quality.target_height();
     let candidates: Vec<_> = adaptation
         .children()
         .filter(|node| node.has_tag_name("Representation"))

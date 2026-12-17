@@ -1,6 +1,5 @@
 //! 从页面播放配置解析直播源。
 use super::http::{invalid, media_url, read_body};
-use crate::cast::Quality;
 use serde_json::Value;
 use std::{io, time::Duration};
 use url::Url;
@@ -228,18 +227,6 @@ pub(crate) fn hex_key(text: &str) -> io::Result<[u8; 16]> {
             .map_err(|_| invalid("直播密钥格式无效"))?;
     }
     Ok(key)
-}
-
-pub(crate) fn target_height(quality: Quality) -> u32 {
-    match quality {
-        Quality::P240 => 240,
-        Quality::P360 => 360,
-        Quality::P480 => 480,
-        Quality::P720 | Quality::P720P60 => 720,
-        Quality::P4K | Quality::Hdr | Quality::Dolby => 2160,
-        Quality::P8K => 4320,
-        _ => 1080,
-    }
 }
 
 #[cfg(test)]

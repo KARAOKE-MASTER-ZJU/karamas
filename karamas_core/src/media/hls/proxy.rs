@@ -1,4 +1,5 @@
 //! 重写 HLS 中的相对地址，所有清单、分片和密钥都留在当前 token 会话下。
+use super::playlist::MAX_PLAYLIST_BYTES;
 use crate::sources::http::{fetch, invalid, media_url};
 use std::{collections::VecDeque, io, sync::Mutex};
 use url::Url;
@@ -39,9 +40,9 @@ impl HlsProxy {
         root: Url,
         referer: String,
     ) -> io::Result<Self> {
-        let (_, body) = fetch(client, &root, &referer, 2 * 1024 * 1024).await?;
-        if !body.starts_with(b"#EXTM3U") {
-            return Err(invalid("直播源没有返回 HLS 清单"));
+        let (_, body) = fetch(client, &root, &referer, MAX_PLAYLIST_BYTES).await?;
+        if !body.starts_with(b"#EXTM3U") && !body.starts_with(b"\xef\xbb\xbf#EXTM3U") {
+            return Err(invalid("媒体源没有返回 HLS 清单"));
         }
         Ok(Self {
             root: Root::Live(root),
@@ -99,10 +100,10 @@ impl HlsProxy {
             entry.url.clone()
         };
         // 相对 URI 以重定向后的清单地址为基准，避免 CDN 重定向后目录解析错误。
-        let (effective, body) = fetch(client, &url, &self.referer, 2 * 1024 * 1024).await?;
+        let (effective, body) = fetch(client, &url, &self.referer, MAX_PLAYLIST_BYTES).await?;
         let text = std::str::from_utf8(&body).map_err(|_| invalid("HLS 清单不是 UTF-8"))?;
         if !text.trim_start_matches('\u{feff}').starts_with("#EXTM3U") {
-            return Err(invalid("直播源没有返回 HLS 清单"));
+            return Err(invalid("媒体源没有返回 HLS 清单"));
         }
         let mut resources = self.resources.lock().unwrap();
         Ok(Resource::Playlist(rewrite(

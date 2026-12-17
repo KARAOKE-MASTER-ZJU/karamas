@@ -1,5 +1,9 @@
 //! 根据 HTTP 响应识别本地播放源，URL 只用作资源地址。
 use super::live::{self, Resolved};
+use crate::{
+    cast::Quality,
+    media::hls::playlist::{self, MAX_PLAYLIST_BYTES, VodPlaylist},
+};
 use futures_util::StreamExt;
 use std::{io, time::Duration};
 use url::Url;
@@ -9,12 +13,12 @@ pub(crate) fn invalid(message: &str) -> io::Error {
 }
 
 pub(crate) fn media_url(base: &Url, value: &str) -> io::Result<Url> {
-    let url = base.join(value).map_err(|_| invalid("直播媒体地址无效"))?;
+    let url = base.join(value).map_err(|_| invalid("媒体地址无效"))?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        return Err(invalid("直播媒体地址必须使用 HTTP 或 HTTPS"));
+        return Err(invalid("媒体地址必须使用 HTTP 或 HTTPS"));
     }
     Ok(url)
 }
@@ -65,9 +69,14 @@ pub(crate) enum Source {
     Mp4(Url),
     Flv { url: Url, filesize: Option<u64> },
     Live(Resolved),
+    Vod(VodPlaylist),
 }
 
-pub(crate) async fn resolve(client: &reqwest::Client, value: &str) -> io::Result<Source> {
+pub(crate) async fn resolve(
+    client: &reqwest::Client,
+    value: &str,
+    quality: Quality,
+) -> io::Result<Source> {
     let url = Url::parse(value).map_err(|_| invalid("媒体地址无效"))?;
     let url = media_url(&url, value)?;
     let referer = format!("{}/", url.origin().ascii_serialization());
@@ -100,7 +109,7 @@ pub(crate) async fn resolve(client: &reqwest::Client, value: &str) -> io::Result
     }
     // 只读识别所需的数据头，直播和大文件都不等待完整下载。
     let mut prefix = Vec::with_capacity(9);
-    while prefix.len() < 9 {
+    while prefix.len() < 9 || (prefix.starts_with(b"\xef\xbb\xbf") && prefix.len() < 10) {
         let Some(chunk) = response
             .chunk()
             .await
@@ -108,26 +117,76 @@ pub(crate) async fn resolve(client: &reqwest::Client, value: &str) -> io::Result
         else {
             break;
         };
-        prefix.extend_from_slice(&chunk[..chunk.len().min(9 - prefix.len())]);
+        // 首块也可能包含完整清单，不能丢弃识别头之后的字节。
+        prefix.extend_from_slice(&chunk);
     }
     if prefix.starts_with(b"FLV\x01") {
         return Ok(Source::Flv { url, filesize });
     }
     if prefix.starts_with(b"#EXTM3U")
+        || prefix.starts_with(b"\xef\xbb\xbf#EXTM3U")
         || matches!(
             content_type.as_str(),
             "application/vnd.apple.mpegurl" | "application/x-mpegurl"
         )
     {
-        return Ok(Source::Live(Resolved {
-            source: live::Source::Hls(effective),
-            referer,
-        }));
+        let remaining = MAX_PLAYLIST_BYTES
+            .checked_sub(prefix.len())
+            .ok_or_else(|| invalid("HLS 清单过大"))?;
+        prefix.extend_from_slice(&read_body(response, remaining).await?);
+        return resolve_hls(client, effective, &prefix, referer, quality).await;
     }
     if prefix.get(4..8) == Some(b"ftyp") {
         return Ok(Source::Mp4(url));
     }
     Ok(Source::Native(url))
+}
+
+pub(super) async fn resolve_hls(
+    client: &reqwest::Client,
+    root: Url,
+    body: &[u8],
+    referer: String,
+    preferred: Quality,
+) -> io::Result<Source> {
+    fn text(bytes: &[u8]) -> io::Result<&str> {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| invalid("HLS 清单不是 UTF-8"))?
+            .trim_start_matches('\u{feff}');
+        if !text.starts_with("#EXTM3U") {
+            return Err(invalid("媒体源没有返回 HLS 清单"));
+        }
+        Ok(text)
+    }
+
+    let master = text(body)?;
+    let (url, playlist, quality, retained_master) =
+        match playlist::select_variant(master, preferred)? {
+            Some(variant) => {
+                let url = media_url(&root, variant.uri)?;
+                let (effective, bytes) = fetch(client, &url, &referer, MAX_PLAYLIST_BYTES).await?;
+                (
+                    effective,
+                    text(&bytes)?.to_owned(),
+                    variant.quality,
+                    variant.master,
+                )
+            }
+            None => (root.clone(), master.to_owned(), preferred, None),
+        };
+    if !playlist::is_vod(&playlist) {
+        return Ok(Source::Live(Resolved {
+            source: live::Source::Hls(if retained_master.is_some() { root } else { url }),
+            referer,
+        }));
+    }
+    let mut vod = VodPlaylist::parse(url, playlist, referer, quality)?;
+    if let Some(master) = retained_master {
+        // 多轨清单必须从主清单起播，单独发送视频分片会丢失外部音轨。
+        vod.url = root;
+        vod.text = master;
+    }
+    Ok(Source::Vod(vod))
 }
 
 #[cfg(test)]
@@ -167,15 +226,23 @@ mod tests {
         let client = crate::media::upstream::client().unwrap();
         let source = tokio::time::timeout(
             Duration::from_secs(3),
-            resolve(&client, &format!("http://{address}/channel.mp4")),
+            resolve(
+                &client,
+                &format!("http://{address}/channel.mp4"),
+                Quality::P720,
+            ),
         )
         .await
         .unwrap()
         .unwrap();
         assert!(matches!(source, Source::Flv { filesize: None, .. }));
-        let source = resolve(&client, &format!("http://{address}/playlist"))
-            .await
-            .unwrap();
+        let source = resolve(
+            &client,
+            &format!("http://{address}/playlist"),
+            Quality::P720,
+        )
+        .await
+        .unwrap();
         assert!(matches!(
             source,
             Source::Live(Resolved {
@@ -184,9 +251,13 @@ mod tests {
             })
         ));
         assert!(
-            resolve(&client, &format!("http://{address}/missing.flv"))
-                .await
-                .is_err()
+            resolve(
+                &client,
+                &format!("http://{address}/missing.flv"),
+                Quality::P720
+            )
+            .await
+            .is_err()
         );
         handle.stop(false).await;
     }

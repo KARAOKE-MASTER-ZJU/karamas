@@ -4,6 +4,7 @@ use crate::{
     cast::{MediaFormat, Quality, select_media_quality},
     media::{
         cache::{RemoteSource, SongCache},
+        hls::{HlsProxy, playlist::VodPlaylist},
         mp4::dash,
         virtual_file::VirtualFile,
     },
@@ -35,20 +36,22 @@ impl MediaSession {
             && parse_bilibili_video(&self.song).is_err()
         {
             use crate::sources::http::Source;
-            let media = match crate::sources::http::resolve(client, &self.song).await? {
-                Source::Native(url) => SessionMedia::Direct(url.into()),
-                Source::Mp4(url) => self.prepare_mp4(client, url.into()).await?,
-                Source::Flv { url, filesize } => SessionMedia::Flv { url, filesize },
-                Source::Live(source) => SessionMedia::Live(
-                    crate::media::live::LiveMedia::prepare(
-                        client,
-                        source,
-                        self.quality,
-                        self.audio_delay_ms,
-                    )
-                    .await?,
-                ),
-            };
+            let media =
+                match crate::sources::http::resolve(client, &self.song, self.quality).await? {
+                    Source::Vod(vod) => return self.prepare_vod(vod).await,
+                    Source::Native(url) => SessionMedia::Direct(url.into()),
+                    Source::Mp4(url) => self.prepare_mp4(client, url.into()).await?,
+                    Source::Flv { url, filesize } => SessionMedia::Flv { url, filesize },
+                    Source::Live(source) => SessionMedia::Live(
+                        crate::media::live::LiveMedia::prepare(
+                            client,
+                            source,
+                            self.quality,
+                            self.audio_delay_ms,
+                        )
+                        .await?,
+                    ),
+                };
             let format = if media.playback_type() == PlaybackMediaType::Hls {
                 MediaFormat::Hls
             } else {
@@ -138,6 +141,18 @@ impl MediaSession {
             }
         };
         self.set_resolved_quality(resolved.quality, resolved.format);
+        Ok(media)
+    }
+
+    pub(crate) async fn prepare_vod(&self, vod: VodPlaylist) -> io::Result<SessionMedia> {
+        if !self.allows_format(MediaFormat::Hls) {
+            return Err(io::Error::other(
+                "此视频需要 HLS，请在设置中开启「HLS 播放（实验性）」后重试",
+            ));
+        }
+        let media = SessionMedia::VodHls(HlsProxy::vod(&vod.url, &vod.text, vod.referer)?);
+        self.cache_duration(vod.duration_secs).await;
+        self.set_resolved_quality(vod.quality, MediaFormat::Hls);
         Ok(media)
     }
 

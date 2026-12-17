@@ -55,6 +55,18 @@ pub enum Quality {
 }
 
 impl Quality {
+    pub(crate) fn target_height(self) -> u32 {
+        match self {
+            Quality::P240 => 240,
+            Quality::P360 => 360,
+            Quality::P480 => 480,
+            Quality::P720 | Quality::P720P60 => 720,
+            Quality::P4K | Quality::Hdr | Quality::Dolby => 2160,
+            Quality::P8K => 4320,
+            _ => 1080,
+        }
+    }
+
     pub const ALL: [Quality; 12] = [
         Quality::P240,
         Quality::P360,

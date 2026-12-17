@@ -62,7 +62,7 @@ impl DlnaCaster {
     async fn reload_song_at(
         &self,
         song: &str,
-        position: u32,
+        mut position: u32,
         reason: &str,
     ) -> Result<(), CastError> {
         let started = std::time::Instant::now();
@@ -91,8 +91,10 @@ impl DlnaCaster {
                 sessions.activate_with_format(song, preferred.0, format)
             }
         });
-        // 先识别页面配置，直播固定走会话代理；探测结果由会话缓存，准备媒体时不重复取页。
-        let live = if let Some(session) = &session {
+        // 直连前识别需要代理的直播页面。代理模式取源时再判断，避免重复请求普通链接。
+        let mut live = if !direct && session.is_some() {
+            false
+        } else if let Some(session) = &session {
             session
                 .detect_live(&self.media_client)
                 .await
@@ -106,7 +108,6 @@ impl DlnaCaster {
         if live && session.is_none() {
             return Err(CastError::Device("直播媒体代理尚未初始化".into()));
         }
-        let position = if live { 0 } else { position };
         let direct = direct && !live;
         let hls_direct = hls_direct && !live;
         let session = session.filter(|_| !direct || hls_direct);
@@ -136,6 +137,11 @@ impl DlnaCaster {
                 .map_err(|error| self.failure("准备媒体", error))?;
             if session.is_stopped() {
                 return Err(CastError::Device("曲目准备已被新请求替代".into()));
+            }
+            // 普通 m3u8 的直播属性要到读取媒体清单后才能确定。
+            live = session.is_live();
+            if live {
+                position = 0;
             }
             mime = media.mime_type();
             let actual_quality = session.resolved_quality();

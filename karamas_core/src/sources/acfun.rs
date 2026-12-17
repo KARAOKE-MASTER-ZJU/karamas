@@ -1,12 +1,12 @@
 //! A 站视频页和当前分 P 的 HLS 点播源。
 use super::{
     DirectMedia,
-    http::{fetch, invalid},
+    http::{self, fetch, invalid},
 };
 use crate::{
     cast::{MediaFormat, Quality},
     media::{
-        hls::HlsProxy,
+        hls::playlist::{MAX_PLAYLIST_BYTES, VodPlaylist},
         session::{MediaSession, SessionMedia},
     },
 };
@@ -22,9 +22,7 @@ pub(crate) struct Video {
 }
 
 struct Resolved {
-    url: Url,
-    playlist: String,
-    quality: Quality,
+    playlist: VodPlaylist,
     duration_secs: u32,
 }
 
@@ -150,16 +148,8 @@ impl Video {
         client: &reqwest::Client,
         session: &MediaSession,
     ) -> io::Result<SessionMedia> {
-        if !session.allows_format(MediaFormat::Hls) {
-            return Err(io::Error::other(
-                "请在设置中开启「HLS 播放（实验性）」后再投屏 A 站视频",
-            ));
-        }
         let source = self.resolve(client, session.quality).await?;
-        let media = HlsProxy::vod(&source.url, &source.playlist, REFERER.into())?;
-        session.cache_duration(source.duration_secs).await;
-        session.set_resolved_quality(source.quality, MediaFormat::Hls);
-        Ok(SessionMedia::VodHls(media))
+        session.prepare_vod(source.playlist).await
     }
 
     pub(crate) async fn resolve_direct(
@@ -169,8 +159,8 @@ impl Video {
     ) -> io::Result<DirectMedia> {
         let source = self.resolve(client, preferred).await?;
         Ok(DirectMedia {
-            url: source.url.into(),
-            quality: source.quality,
+            url: source.playlist.url.into(),
+            quality: source.playlist.quality,
             format: MediaFormat::Hls,
             duration_secs: Some(source.duration_secs),
         })
@@ -182,23 +172,18 @@ impl Video {
         let (duration_secs, quality, urls) = self.parse_page(html, preferred)?;
         let mut last_error = invalid("A 站视频没有可用的 HLS 地址");
         for url in urls {
-            match fetch(client, &url, REFERER, 2 * 1024 * 1024).await {
+            match fetch(client, &url, REFERER, MAX_PLAYLIST_BYTES).await {
                 Ok((url, body)) => {
-                    let playlist = std::str::from_utf8(&body)
-                        .unwrap_or_default()
-                        .trim_start_matches('\u{feff}');
-                    if playlist.starts_with("#EXTM3U")
-                        && playlist.contains("#EXTINF:")
-                        && playlist.contains("#EXT-X-ENDLIST")
-                    {
-                        return Ok(Resolved {
-                            url,
-                            playlist: playlist.to_owned(),
-                            quality,
-                            duration_secs,
-                        });
+                    match http::resolve_hls(client, url, &body, REFERER.into(), quality).await {
+                        Ok(http::Source::Vod(playlist)) => {
+                            return Ok(Resolved {
+                                playlist,
+                                duration_secs,
+                            });
+                        }
+                        Ok(_) => last_error = invalid("A 站没有返回完整的 HLS 点播清单"),
+                        Err(error) => last_error = error,
                     }
-                    last_error = invalid("A 站没有返回完整的 HLS 点播清单");
                 }
                 Err(error) => last_error = error,
             }
