@@ -179,12 +179,12 @@ impl SongCache {
     /// 将媒体读取范围转换为去重后的预取块列表。
     pub(crate) fn warmup_blocks(
         &self,
-        parts: Vec<crate::media::mp4::indexed::ReadPart>,
+        parts: Vec<crate::media::virtual_file::ReadPart>,
     ) -> Vec<(usize, Range<u64>)> {
         let mut seen = std::collections::HashSet::new();
         let mut reads = Vec::new();
         for part in parts {
-            if let crate::media::mp4::indexed::ReadPart::Source { source, range } = part {
+            if let crate::media::virtual_file::ReadPart::Source { source, range } = part {
                 if range.is_empty() {
                     continue;
                 }

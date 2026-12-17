@@ -1,7 +1,7 @@
 //! 单个媒体会话的生命周期、准备结果共享和 seek 预取。
 use crate::{
     cast::{MediaFormat, Quality},
-    media::{cache::SongCache, mp4::indexed::VirtualMp4},
+    media::{cache::SongCache, virtual_file::VirtualFile},
 };
 use futures_util::StreamExt;
 use std::{
@@ -67,12 +67,21 @@ pub enum SessionMedia {
     Live(crate::media::live::LiveMedia),
     VodHls(crate::media::hls::HlsProxy),
     Seekable {
-        mp4: Arc<VirtualMp4>,
+        file: Arc<VirtualFile>,
         cache: Arc<SongCache>,
     },
 }
 
 impl SessionMedia {
+    pub(crate) fn mime_type(&self) -> Option<&'static str> {
+        match self {
+            Self::Seekable { file, .. } => Some(file.mime),
+            Self::Hls(_) | Self::Live(_) | Self::VodHls(_) => Some("application/vnd.apple.mpegurl"),
+            Self::Mp4(_) => Some(crate::media::virtual_file::MP4),
+            Self::Flv { .. } | Self::Direct(_) => None,
+        }
+    }
+
     pub fn playback_type(&self) -> PlaybackMediaType {
         match self {
             Self::Direct(_) | Self::Mp4(_) | Self::Seekable { .. } => PlaybackMediaType::Native,
@@ -197,10 +206,10 @@ impl MediaSession {
         let Some(media) = self.ready.get() else {
             return;
         };
-        let SessionMedia::Seekable { mp4, cache } = media.as_ref() else {
+        let SessionMedia::Seekable { file, cache } = media.as_ref() else {
             return;
         };
-        let Ok(parts) = mp4.read_plan(mp4.seek_warmup_range(seconds)) else {
+        let Ok(parts) = file.read_plan(file.seek_warmup_range(seconds)) else {
             return;
         };
         let cache = cache.clone();

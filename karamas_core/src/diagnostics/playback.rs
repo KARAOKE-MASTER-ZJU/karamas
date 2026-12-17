@@ -125,13 +125,11 @@ impl PlaybackTester {
                 };
                 session.warm_seek(0);
                 let mut results = vec![soap(service, "Stop", &args).await?];
-                let protocol = if actual_format == MediaFormat::Hls {
-                    Some("http-get:*:application/vnd.apple.mpegurl:*")
-                } else {
-                    None
-                };
-                let metadata =
-                    crate::cast::dlna::didl_lite_metadata("诊断测试", &media_url, protocol);
+                let metadata = crate::cast::dlna::didl_lite_metadata(
+                    "诊断测试",
+                    &media_url,
+                    media.mime_type(),
+                );
                 args.push(("CurrentURI".into(), media_url));
                 args.push(("CurrentURIMetaData".into(), metadata));
                 results.push(soap(service, "SetAVTransportURI", &args).await?);

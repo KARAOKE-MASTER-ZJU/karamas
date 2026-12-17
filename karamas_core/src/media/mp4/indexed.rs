@@ -6,13 +6,12 @@ use super::{
     boxes::{child, children, header, invalid, u32_at},
     samples::{Sample, fragment_samples},
 };
-use layout::Extent;
+use crate::media::virtual_file::{Extent, MP4, VirtualFile};
 use moov::time_scale;
 
-mod layout;
 mod moov;
 mod progressive;
-pub use layout::{ReadPart, VirtualMp4};
+pub use crate::media::virtual_file::ReadPart;
 pub(crate) use progressive::prepare as prepare_progressive;
 
 struct Track {
@@ -152,7 +151,7 @@ impl Mp4Builder {
     }
 
     /// 生成可定位 MP4 的头部和源文件字节映射。
-    pub fn finish(self) -> io::Result<VirtualMp4> {
+    pub fn finish(self) -> io::Result<VirtualFile> {
         if self.tracks.is_empty() || self.tracks.iter().any(|t| t.samples.is_empty()) {
             return Err(invalid("empty track"));
         }
@@ -224,7 +223,8 @@ impl Mp4Builder {
         prefix.extend_from_slice(&1u32.to_be_bytes());
         prefix.extend_from_slice(b"mdat");
         prefix.extend_from_slice(&(position - payload_start + 16).to_be_bytes());
-        Ok(VirtualMp4 {
+        Ok(VirtualFile {
+            mime: MP4,
             prefix: Bytes::from(prefix),
             len: position,
             extents,

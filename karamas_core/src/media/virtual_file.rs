@@ -1,18 +1,20 @@
-//! 虚拟 MP4 的字节映射、源范围校验和 seek 预读范围。
-use crate::media::mp4::boxes::invalid;
+//! 按输出字节范围映射一个或多个上游媒体文件，定位时按时间索引预读。
 use bytes::Bytes;
 use std::{io, ops::Range};
 
-pub(super) struct Extent {
-    pub(super) output: Range<u64>,
-    pub(super) source: usize,
-    pub(super) source_start: u64,
+pub(crate) struct Extent {
+    pub(crate) output: Range<u64>,
+    pub(crate) source: usize,
+    pub(crate) source_start: u64,
 }
-pub struct VirtualMp4 {
+pub const MP4: &str = "video/mp4";
+
+pub struct VirtualFile {
+    pub mime: &'static str,
     pub prefix: Bytes,
     pub len: u64,
-    pub(super) extents: Vec<Extent>,
-    pub(super) seek_points: Vec<(u64, u64)>,
+    pub(crate) extents: Vec<Extent>,
+    pub(crate) seek_points: Vec<(u64, u64)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -21,9 +23,12 @@ pub enum ReadPart {
     Source { source: usize, range: Range<u64> },
 }
 
-impl VirtualMp4 {
-    /// A bounded warm-up window beginning at the preceding keyframe. This is
-    /// not a replacement for the renderer's precise timestamp/byte mapping.
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+impl VirtualFile {
+    /// 从目标时间之前最近的关键帧或分片起点开始预读，实际定位由接收端完成。
     pub fn seek_warmup_range(&self, seconds: u32) -> Range<u64> {
         let target = u64::from(seconds) * 1000;
         let index = self.seek_points.partition_point(|(ms, _)| *ms <= target);
@@ -52,7 +57,7 @@ impl VirtualMp4 {
     /// Translate an exact half-open output range into source ranges, without I/O.
     pub fn read_plan(&self, range: Range<u64>) -> io::Result<Vec<ReadPart>> {
         if range.start > range.end || range.end > self.len {
-            return Err(invalid("range outside virtual MP4"));
+            return Err(invalid("range outside virtual file"));
         }
         let mut out = Vec::new();
         let mut p = range.start;
@@ -69,10 +74,20 @@ impl VirtualMp4 {
             let end = extent.output.end.min(range.end);
             let source_start = extent.source_start + p - extent.output.start;
             let source_end = source_start + end - p;
-            if let Some(ReadPart::Source { source, range: previous }) = out.last_mut().filter(|part| matches!(part, ReadPart::Source { source, range } if *source == extent.source && range.end == source_start)) {
-                let _ = source;
+            if let Some(ReadPart::Source {
+                source,
+                range: previous,
+            }) = out.last_mut()
+                && *source == extent.source
+                && previous.end == source_start
+            {
                 previous.end = source_end;
-            } else { out.push(ReadPart::Source { source: extent.source, range: source_start..source_end }); }
+            } else {
+                out.push(ReadPart::Source {
+                    source: extent.source,
+                    range: source_start..source_end,
+                });
+            }
             p = end;
         }
         Ok(out)

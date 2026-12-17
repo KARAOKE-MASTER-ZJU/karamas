@@ -2,9 +2,8 @@
 //! Futures are structured (no detached tasks), so dropping preparation cancels
 //! every outstanding upstream request when the current song changes.
 use crate::{
-    media::cache::RemoteSource,
-    media::mp4::indexed::{Mp4Builder, VirtualMp4},
-    media::upstream::fetch_range,
+    media::cache::RemoteSource, media::mp4::indexed::Mp4Builder, media::upstream::fetch_range,
+    media::virtual_file::VirtualFile,
 };
 use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, TryStreamExt};
@@ -299,7 +298,7 @@ async fn load_source(
 }
 
 pub struct PreparedDash {
-    pub mp4: VirtualMp4,
+    pub mp4: VirtualFile,
     pub sources: Vec<RemoteSource>,
 }
 

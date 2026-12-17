@@ -301,7 +301,7 @@ mod tests {
             .prepare(&client)
             .await
             .expect("prepare YouTube session");
-        let SessionMedia::Seekable { mp4, .. } = media.as_ref() else {
+        let SessionMedia::Seekable { file: mp4, .. } = media.as_ref() else {
             panic!("YouTube must be proxied as a seekable MP4");
         };
         assert!(mp4.len > mp4.prefix.len() as u64);

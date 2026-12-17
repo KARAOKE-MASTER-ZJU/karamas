@@ -2,7 +2,11 @@
 use super::{MediaSession, PlaybackMediaType, SessionMedia, cache_root, stopped};
 use crate::{
     cast::{MediaFormat, Quality, select_media_quality},
-    media::{cache::SongCache, mp4::dash},
+    media::{
+        cache::{RemoteSource, SongCache},
+        mp4::dash,
+        virtual_file::VirtualFile,
+    },
     sources::{
         acfun,
         bilibili::{BilibiliMedia, get_bilibili_media_with_formats, parse_bilibili_video},
@@ -170,7 +174,7 @@ impl MediaSession {
         )
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "MP4 preparation timeout"))??;
-        cache_media(client, prepared)
+        cache_media(client, prepared.mp4, prepared.sources)
     }
 
     async fn prepare_mp4(&self, client: &reqwest::Client, url: String) -> io::Result<SessionMedia> {
@@ -183,19 +187,18 @@ impl MediaSession {
         )
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "MP4 偏移处理超时"))??;
-        cache_media(client, prepared)
+        cache_media(client, prepared.mp4, prepared.sources)
     }
 }
 
-fn cache_media(client: &reqwest::Client, prepared: dash::PreparedDash) -> io::Result<SessionMedia> {
-    let cache = Arc::new(SongCache::new(
-        &cache_root()?,
-        client.clone(),
-        prepared.sources,
-        256 * 1024 * 1024,
-    )?);
+fn cache_media(
+    client: &reqwest::Client,
+    file: VirtualFile,
+    sources: Vec<RemoteSource>,
+) -> io::Result<SessionMedia> {
+    let cache = SongCache::new(&cache_root()?, client.clone(), sources, 256 * 1024 * 1024)?;
     Ok(SessionMedia::Seekable {
-        mp4: Arc::new(prepared.mp4),
-        cache,
+        file: Arc::new(file),
+        cache: Arc::new(cache),
     })
 }

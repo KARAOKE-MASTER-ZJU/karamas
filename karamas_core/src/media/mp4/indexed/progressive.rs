@@ -1,7 +1,6 @@
 //! 修改普通 MP4 的轨道时间轴，媒体数据按原文件范围读取。
 use super::{
-    VirtualMp4,
-    layout::Extent,
+    Extent, MP4, VirtualFile,
     moov::{delay_track, duration, replace, time_scale},
 };
 use crate::media::{
@@ -107,7 +106,8 @@ pub(crate) async fn prepare(
     }
     let mut prefix = ftyp.to_vec();
     prefix.extend_from_slice(&moov);
-    let mp4 = VirtualMp4 {
+    let mp4 = VirtualFile {
+        mime: MP4,
         prefix: Bytes::from(prefix),
         len: output,
         extents,

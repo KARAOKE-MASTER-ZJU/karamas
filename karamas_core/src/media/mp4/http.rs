@@ -1,8 +1,7 @@
-//! HTTP representation of an immutable, seekable MP4. Range offsets always
-//! refer to this output, never directly to one of its audio/video source files.
+//! 虚拟文件的 HTTP 响应，Range 偏移量相对于完整输出文件。
 use crate::{
     media::cache::{BLOCK_BYTES, SongCache},
-    media::mp4::indexed::{ReadPart, VirtualMp4},
+    media::virtual_file::{ReadPart, VirtualFile},
 };
 use actix_web::{HttpRequest, HttpResponse, http::Method};
 use futures_util::StreamExt;
@@ -68,7 +67,7 @@ pub(crate) fn resolve_range(value: &str, length: u64) -> RequestedRange {
 /// The session owner must reject URLs for obsolete generations before calling us.
 pub fn serve(
     req: &HttpRequest,
-    mp4: Arc<VirtualMp4>,
+    file: Arc<VirtualFile>,
     cache: Arc<SongCache>,
     generation: u64,
 ) -> HttpResponse {
@@ -89,7 +88,7 @@ pub fn serve(
             .finish();
     }
     let requested = if req.method() == Method::GET && h("If-Range").is_none_or(|v| v == etag) {
-        h("Range").map_or(RequestedRange::Full, |v| resolve_range(v, mp4.len))
+        h("Range").map_or(RequestedRange::Full, |v| resolve_range(v, file.len))
     } else {
         RequestedRange::Full
     };
@@ -97,26 +96,26 @@ pub fn serve(
     let range = match requested {
         RequestedRange::Unsatisfiable => {
             return HttpResponse::RangeNotSatisfiable()
-                .insert_header(("Content-Range", format!("bytes */{}", mp4.len)))
+                .insert_header(("Content-Range", format!("bytes */{}", file.len)))
                 .insert_header(("Accept-Ranges", "bytes"))
                 .insert_header(("ETag", etag))
                 .finish();
         }
         RequestedRange::Full => {
             response = HttpResponse::Ok();
-            0..mp4.len
+            0..file.len
         }
         RequestedRange::Partial(range) => {
             response = HttpResponse::PartialContent();
             response.insert_header((
                 "Content-Range",
-                format!("bytes {}-{}/{}", range.start, range.end - 1, mp4.len),
+                format!("bytes {}-{}/{}", range.start, range.end - 1, file.len),
             ));
             range
         }
     };
     response
-        .insert_header(("Content-Type", "video/mp4"))
+        .insert_header(("Content-Type", file.mime))
         .insert_header(("Content-Length", (range.end - range.start).to_string()))
         .insert_header(("Accept-Ranges", "bytes"))
         .insert_header(("ETag", etag))
@@ -125,14 +124,14 @@ pub fn serve(
     if req.method() == Method::HEAD {
         return response.finish();
     }
-    let parts = match mp4.read_plan(range.clone()) {
+    let parts = match file.read_plan(range.clone()) {
         Ok(parts) => parts,
         Err(e) => {
-            log::error!(target: "DLNA1080", "MP4 字节映射失败: {}", e);
+            log::error!(target: "DLNA1080", "虚拟文件字节映射失败: {}", e);
             return HttpResponse::InternalServerError().finish();
         }
     };
-    log::debug!(target: "DLNA1080", "MP4 范围请求: generation={}, start={}, end={}", generation, range.start, range.end);
+    log::debug!(target: "DLNA1080", "虚拟文件范围请求: generation={}, start={}, end={}", generation, range.start, range.end);
     // Poll ahead across interleaved video/audio samples, while preserving exact
     // output order. The source cache deduplicates identical block requests and
     // bounds network concurrency. Dropping this stream cancels its read-ahead.
@@ -163,10 +162,10 @@ pub fn serve(
     let stream = futures_util::stream::iter(parts)
         .map(move |part| {
             let cache = cache.clone();
-            let mp4 = mp4.clone();
+            let file = file.clone();
             async move {
                 match part {
-                    ReadPart::Header(range) => Ok(mp4.prefix.slice(range)),
+                    ReadPart::Header(range) => Ok(file.prefix.slice(range)),
                     ReadPart::Source { source, range } => cache.read(source, range).await,
                 }
             }
@@ -175,12 +174,12 @@ pub fn serve(
         .inspect(move |result| {
             if let Ok(bytes) = result {
                 if emitted == 0 {
-                    log::debug!(target: "DLNA1080", "MP4 首字节: generation={}, start={}, ready_ms={}", generation, range_start, started.elapsed().as_millis());
+                    log::debug!(target: "DLNA1080", "虚拟文件首字节: generation={}, start={}, ready_ms={}", generation, range_start, started.elapsed().as_millis());
                 }
                 emitted += bytes.len() as u64;
                 if !reported && emitted >= 128 * 1024 {
                     reported = true;
-                    log::debug!(target: "DLNA1080", "MP4 首128KiB: generation={}, start={}, ready_ms={}", generation, range_start, started.elapsed().as_millis());
+                    log::debug!(target: "DLNA1080", "虚拟文件首128KiB: generation={}, start={}, ready_ms={}", generation, range_start, started.elapsed().as_millis());
                 }
             }
         })

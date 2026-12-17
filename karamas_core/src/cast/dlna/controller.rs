@@ -61,20 +61,22 @@ pub(crate) fn parse_time_secs(value: &str) -> Option<u32> {
         .checked_add(seconds)
 }
 
-fn build_didl_lite_metadata(title: &str, media_url: &str, protocol_info: Option<&str>) -> String {
-    xml_escape(&didl_lite_metadata(title, media_url, protocol_info))
+pub(super) fn build_didl_lite_metadata(title: &str, media_url: &str, mime: Option<&str>) -> String {
+    xml_escape(&didl_lite_metadata(title, media_url, mime))
 }
 
-pub(crate) fn didl_lite_metadata(
-    title: &str,
-    media_url: &str,
-    protocol_info: Option<&str>,
-) -> String {
+pub(crate) fn didl_lite_metadata(title: &str, media_url: &str, mime: Option<&str>) -> String {
     // Build a minimal DIDL-Lite and then XML-escape it for embedding into <CurrentURIMetaData>.
     // Many renderers require at least: upnp:class + res@protocolInfo.
     // NOTE: avoid strict DLNA.ORG_PN profile binding; some renderers reject when profile ≠ actual.
     // Start permissive, then tighten if needed.
-    let protocol = protocol_info.unwrap_or("http-get:*:video/mp4:*");
+    let mime = mime.unwrap_or_else(|| {
+        if media_url.contains(".m3u8") {
+            "application/vnd.apple.mpegurl"
+        } else {
+            crate::media::virtual_file::MP4
+        }
+    });
 
     // Important: the <res> inner URL should be XML-escaped *once* (so & -> &amp;).
     let res_url = xml_escape(media_url);
@@ -85,12 +87,12 @@ pub(crate) fn didl_lite_metadata(
         <dc:title>{}</dc:title>
         <upnp:storageMedium>UNKNOWN</upnp:storageMedium>
         <upnp:writeStatus>UNKNOWN</upnp:writeStatus>
-        <res protocolInfo="{}">{}</res>
+        <res protocolInfo="http-get:*:{}:*">{}</res>
         <upnp:class>object.item.videoItem</upnp:class>
         </item>
         </DIDL-Lite>"#,
         xml_escape(title),
-        protocol,
+        mime,
         res_url
     )
 }
@@ -162,15 +164,7 @@ impl DlnaController {
 
         // If caller didn't provide metadata, generate a minimal DIDL-Lite for compatibility.
         let metadata = if current_uri_metadata.trim().is_empty() {
-            // Title can be anything; devices often only care about protocolInfo.
-            let protocol_info = if current_uri.contains(".m3u8") {
-                log::info!("检测到HLS流，使用宽松的协议描述以提高兼容性");
-                Some("http-get:*:application/vnd.apple.mpegurl:*")
-            } else {
-                None
-            };
-            log::info!("没有提供元数据，正在生成默认的DIDL-Lite元数据...");
-            build_didl_lite_metadata(current_uri, &media_url, protocol_info)
+            build_didl_lite_metadata(current_uri, &media_url, None)
         } else {
             current_uri_metadata.to_string()
         };

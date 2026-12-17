@@ -69,6 +69,7 @@ impl DlnaCaster {
         let preferred = crate::cast::dlna::settings::get_dlna_media_quality();
         let mut quality = preferred.0;
         let mut selected = None;
+        let mut mime = None;
         let direct = crate::cast::dlna::settings::get_dlna_direct();
         let hls_enabled = crate::cast::dlna::settings::get_dlna_hls_direct();
         let hls_direct = direct && hls_enabled && crate::sources::supports_split_tracks(song);
@@ -136,6 +137,7 @@ impl DlnaCaster {
             if session.is_stopped() {
                 return Err(CastError::Device("曲目准备已被新请求替代".into()));
             }
+            mime = media.mime_type();
             let actual_quality = session.resolved_quality();
             quality = actual_quality.0;
             selected = Some(actual_quality);
@@ -208,8 +210,17 @@ impl DlnaCaster {
                 self.server_ip, self.server_port, media_path
             )
         };
+        let metadata = mime
+            .map(|mime| {
+                super::controller::build_didl_lite_metadata(
+                    &transport_uri,
+                    &transport_uri,
+                    Some(mime),
+                )
+            })
+            .unwrap_or_default();
         self.controller
-            .set_avtransport_url(&self.device, &transport_uri, "")
+            .set_avtransport_url(&self.device, &transport_uri, &metadata)
             .await
             .map_err(|error| {
                 self.failure(
