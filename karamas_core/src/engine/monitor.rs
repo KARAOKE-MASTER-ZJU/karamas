@@ -24,6 +24,8 @@ pub struct EnginePlaybackState {
     pub quality_format: Option<cast::MediaFormat>,
     pub danmaku: Option<bool>,
     pub audio_delay_ms: Option<i32>,
+    /// 开着反代投出去后，设备迟迟没有从本机取媒体。
+    pub media_unfetched: bool,
     pub capabilities: cast::Capabilities,
 }
 
@@ -119,6 +121,7 @@ impl EngineContext {
             quality_format: self.caster.get_media_format(),
             danmaku: self.caster.get_danmaku().ok(),
             audio_delay_ms: self.caster.audio_delay_ms(),
+            media_unfetched: !cast_stopped && self.caster.media_unfetched(),
             capabilities: self.caster.capabilities(),
         }
     }

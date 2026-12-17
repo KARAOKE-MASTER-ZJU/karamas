@@ -40,6 +40,8 @@ pub async fn proxy_handler(
     let Some(resource) = shared_state.media_sessions.resource_path(&path) else {
         return Ok(HttpResponse::Forbidden().finish());
     };
+    // 被来源检查拦下的请求不算，只有设备真正能用的访问才说明它连得到本机。
+    shared_state.media_sessions.fetch.record();
     let mut origin_url = resource.to_owned();
     let mut duration_cache_key = None;
     // Session paths are immutable. Reject obsolete generations before resolving
@@ -494,6 +496,42 @@ mod tests {
                 test::call_service(&app, request).await.status(),
                 StatusCode::GONE
             );
+        }
+    }
+
+    // 被"仅限连接设备"拦下的请求不能算设备取到了媒体，否则连不到本机的提示会漏报。
+    #[actix_web::test]
+    async fn only_requests_passing_device_check_count_as_fetched() {
+        use crate::{SharedState, media::session::MediaSessions};
+        use actix_web::test;
+        use std::{
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+
+        let state = web::Data::new(SharedState {
+            proxy_device_ip: "192.0.2.10".parse().unwrap(),
+            duration_cache: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+            media_sessions: Arc::new(MediaSessions::default()),
+        });
+        let app = test::init_service(
+            App::new()
+                .app_data(state.clone())
+                .app_data(web::Data::new(Client::new()))
+                .service(proxy_handler),
+        )
+        .await;
+        let fetch = &state.media_sessions.fetch;
+        let later = Instant::now() + Duration::from_secs(3600);
+        fetch.begin();
+        fetch.confirm(Instant::now());
+        let path = format!("/{}", state.media_sessions.proxy_path("__ktv_media/1.mp4"));
+        for peer in ["192.0.2.20:50000", "192.0.2.10:50000"] {
+            let request = test::TestRequest::with_uri(&path)
+                .peer_addr(peer.parse().unwrap())
+                .to_request();
+            test::call_service(&app, request).await;
+            assert_eq!(fetch.unfetched(later), peer.starts_with("192.0.2.20"));
         }
     }
 

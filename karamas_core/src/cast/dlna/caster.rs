@@ -230,20 +230,24 @@ impl DlnaCaster {
         }
         let set_uri_started = std::time::Instant::now();
         let transport_uri = if direct {
-            if !hls_direct {
-                if let Some(sessions) = &self.sessions {
+            if let Some(sessions) = &self.sessions {
+                sessions.fetch.end();
+                if !hls_direct {
                     sessions.clear();
                 }
+            }
+            if !hls_direct {
                 self.loaded_generation
                     .store(0, std::sync::atomic::Ordering::Relaxed);
             }
             media_url
         } else {
-            let media_path = self
+            let sessions = self
                 .sessions
                 .as_ref()
-                .ok_or_else(|| CastError::Device("媒体代理尚未初始化".into()))?
-                .proxy_path(&media_url);
+                .ok_or_else(|| CastError::Device("媒体代理尚未初始化".into()))?;
+            let media_path = sessions.proxy_path(&media_url);
+            sessions.fetch.begin();
             format!(
                 "http://{}:{}/{}",
                 self.server_ip, self.server_port, media_path
@@ -289,6 +293,9 @@ impl DlnaCaster {
                 self.failure("发送播放指令", error)
             })?;
         let play_ms = play_started.elapsed().as_millis();
+        if !direct && let Some(sessions) = &self.sessions {
+            sessions.fetch.confirm(std::time::Instant::now());
+        }
         if let Some(session) = &session {
             self.loaded_generation
                 .store(session.generation, std::sync::atomic::Ordering::Relaxed);
@@ -412,6 +419,12 @@ impl Drop for DlnaCaster {
 impl Caster for DlnaCaster {
     fn kind(&self) -> crate::cast::CasterKind {
         crate::cast::CasterKind::Dlna
+    }
+
+    fn media_unfetched(&self) -> bool {
+        self.sessions
+            .as_ref()
+            .is_some_and(|sessions| sessions.fetch.unfetched(std::time::Instant::now()))
     }
 
     /// 播放曲目

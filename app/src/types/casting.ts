@@ -51,6 +51,8 @@ export interface PlaybackState {
   qualityFormat: MediaFormat | null;
   danmaku: boolean | null;
   audioDelayMs: number | null;
+  // 开着反代投出去后，设备迟迟没有从本机取媒体。
+  mediaUnfetched: boolean;
   capabilities: {
     absoluteVolume: boolean;
     seek: boolean;

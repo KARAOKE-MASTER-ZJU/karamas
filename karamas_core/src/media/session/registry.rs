@@ -1,5 +1,6 @@
 //! 当前会话的切换与失效、代次标识和代理资源路径。
 use super::MediaSession;
+use super::fetch::FetchWatch;
 use crate::cast::{MediaFormat, MediaMode, Quality};
 use std::{
     io,
@@ -17,6 +18,8 @@ pub struct MediaSessions {
     current: Mutex<Option<Arc<MediaSession>>>,
     proxy_token: String,
     audio_delay_ms: AtomicI32,
+    /// 设备有没有来取发出去的代理地址。
+    pub(crate) fetch: FetchWatch,
 }
 impl Default for MediaSessions {
     fn default() -> Self {
@@ -25,6 +28,7 @@ impl Default for MediaSessions {
             current: Mutex::new(None),
             proxy_token: uuid::Uuid::new_v4().simple().to_string(),
             audio_delay_ms: AtomicI32::new(0),
+            fetch: FetchWatch::default(),
         }
     }
 }

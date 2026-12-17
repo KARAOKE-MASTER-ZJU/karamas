@@ -92,6 +92,8 @@ pub struct PlaybackState {
     /// 弹幕状态，设备不支持或查询失败时为 null。
     pub danmaku: Option<bool>,
     pub audio_delay_ms: Option<i32>,
+    /// 开着反代投出去后，设备迟迟没有从本机取媒体。
+    pub media_unfetched: bool,
     pub capabilities: DeviceCapabilities,
 }
 

@@ -53,6 +53,17 @@ export function useCastingRuntime() {
         void restoreLogin();
       },
     );
+    // 后端每发一次代理地址重新判断，变为 true 时提示一次；只在主窗口提示。
+    watch(
+      () => casting.playback?.mediaUnfetched === true,
+      (unfetched) => {
+        if (unfetched)
+          notify(
+            "设备 10 秒内未拉取视频，若无法播放，可关闭反向代理后重试。",
+            "warning",
+          );
+      },
+    );
   }
   watch(
     () => casting.playback?.playlistSyncError,

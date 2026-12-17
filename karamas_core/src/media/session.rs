@@ -16,6 +16,7 @@ use std::{
 };
 use tokio::sync::{OnceCell, watch};
 
+mod fetch;
 mod registry;
 mod resolve;
 pub use registry::{MediaSessions, generation_from_path};

@@ -32,6 +32,7 @@ pub async fn poll_playback() -> CommandResult<Option<PlaybackState>> {
         quality_format: playback.quality_format,
         danmaku: playback.danmaku,
         audio_delay_ms: playback.audio_delay_ms,
+        media_unfetched: playback.media_unfetched,
         capabilities: playback.capabilities.into(),
     };
     // 重连期间不把旧会话的结果返回给界面。

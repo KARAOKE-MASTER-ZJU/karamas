@@ -304,6 +304,11 @@ pub trait Caster: Send + Sync {
         None
     }
 
+    /// 开着反代投出去后，设备迟迟没有从本机取媒体，多半是连不到本机。
+    fn media_unfetched(&self) -> bool {
+        false
+    }
+
     /// 当前媒体是否为直播。
     fn is_live(&self) -> bool {
         false
