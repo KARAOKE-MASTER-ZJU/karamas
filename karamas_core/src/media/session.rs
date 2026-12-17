@@ -1,7 +1,10 @@
 //! 单个媒体会话的生命周期、准备结果共享和 seek 预取。
 use crate::{
     cast::{MediaFormat, Quality},
-    media::{cache::SongCache, virtual_file::VirtualFile},
+    media::{
+        cache::SongCache,
+        virtual_file::{MPEG_TS, VirtualFile},
+    },
 };
 use futures_util::StreamExt;
 use std::{
@@ -113,7 +116,9 @@ impl MediaSession {
     pub fn audio_delay_ms(&self) -> Option<i32> {
         let media = self.ready.get()?;
         match media.as_ref() {
-            SessionMedia::Seekable { .. } => Some(self.audio_delay_ms),
+            SessionMedia::Seekable { file, .. } if file.mime != MPEG_TS => {
+                Some(self.audio_delay_ms)
+            }
             SessionMedia::Mp4(_) => Some(0),
             SessionMedia::Hls(_) => Some(if self.hls_direct {
                 0
@@ -157,6 +162,9 @@ impl MediaSession {
     }
     /// 生成包含当前会话代次的媒体路径。
     pub fn path(&self) -> String {
+        if self.ready.get().and_then(|media| media.mime_type()) == Some(MPEG_TS) {
+            return format!("__ktv_media/{}.ts", self.generation);
+        }
         let format = self.resolved_quality().1;
         if self.local && format != MediaFormat::Hls {
             format!("__ktv_media/{}/source", self.generation)

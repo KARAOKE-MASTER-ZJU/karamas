@@ -4,7 +4,7 @@ use crate::{
     cast::{MediaFormat, Quality, select_media_quality},
     media::{
         cache::{RemoteSource, SongCache},
-        hls::{HlsProxy, playlist::VodPlaylist},
+        hls::{HlsProxy, playlist::VodPlaylist, ts},
         mp4::dash,
         virtual_file::VirtualFile,
     },
@@ -38,7 +38,7 @@ impl MediaSession {
             use crate::sources::http::Source;
             let media =
                 match crate::sources::http::resolve(client, &self.song, self.quality).await? {
-                    Source::Vod(vod) => return self.prepare_vod(vod).await,
+                    Source::Vod(vod) => return self.prepare_vod(client, vod).await,
                     Source::Native(url) => SessionMedia::Direct(url.into()),
                     Source::Mp4(url) => self.prepare_mp4(client, url.into()).await?,
                     Source::Flv { url, filesize } => SessionMedia::Flv { url, filesize },
@@ -144,13 +144,25 @@ impl MediaSession {
         Ok(media)
     }
 
-    pub(crate) async fn prepare_vod(&self, vod: VodPlaylist) -> io::Result<SessionMedia> {
-        if !self.allows_format(MediaFormat::Hls) {
-            return Err(io::Error::other(
-                "此视频需要 HLS，请在设置中开启「HLS 播放（实验性）」后重试",
-            ));
-        }
-        let media = SessionMedia::VodHls(HlsProxy::vod(&vod.url, &vod.text, vod.referer)?);
+    pub(crate) async fn prepare_vod(
+        &self,
+        client: &reqwest::Client,
+        vod: VodPlaylist,
+    ) -> io::Result<SessionMedia> {
+        // 本机播放器直接消费 HLS。只有 DLNA 代理需要为设备生成可按字节定位的 TS。
+        let media = if !self.local
+            && !self.hls_direct
+            && let Some((file, sources)) = ts::prepare(client, &vod).await
+        {
+            cache_media(client, file, sources, Some(vod.referer))?
+        } else {
+            if !self.allows_format(MediaFormat::Hls) {
+                return Err(io::Error::other(
+                    "此视频需要 HLS，请在设置中开启「HLS 播放（实验性）」后重试",
+                ));
+            }
+            SessionMedia::VodHls(HlsProxy::vod(&vod.url, &vod.text, vod.referer)?)
+        };
         self.cache_duration(vod.duration_secs).await;
         self.set_resolved_quality(vod.quality, MediaFormat::Hls);
         Ok(media)
@@ -189,7 +201,7 @@ impl MediaSession {
         )
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "MP4 preparation timeout"))??;
-        cache_media(client, prepared.mp4, prepared.sources)
+        cache_media(client, prepared.mp4, prepared.sources, None)
     }
 
     async fn prepare_mp4(&self, client: &reqwest::Client, url: String) -> io::Result<SessionMedia> {
@@ -202,7 +214,7 @@ impl MediaSession {
         )
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "MP4 偏移处理超时"))??;
-        cache_media(client, prepared.mp4, prepared.sources)
+        cache_media(client, prepared.mp4, prepared.sources, None)
     }
 }
 
@@ -210,8 +222,12 @@ fn cache_media(
     client: &reqwest::Client,
     file: VirtualFile,
     sources: Vec<RemoteSource>,
+    segment_referer: Option<String>,
 ) -> io::Result<SessionMedia> {
-    let cache = SongCache::new(&cache_root()?, client.clone(), sources, 256 * 1024 * 1024)?;
+    let mut cache = SongCache::new(&cache_root()?, client.clone(), sources, 256 * 1024 * 1024)?;
+    if let Some(referer) = segment_referer {
+        cache = cache.with_segment_referer(referer);
+    }
     Ok(SessionMedia::Seekable {
         file: Arc::new(file),
         cache: Arc::new(cache),

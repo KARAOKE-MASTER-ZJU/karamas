@@ -8,6 +8,7 @@ pub(crate) struct Extent {
     pub(crate) source_start: u64,
 }
 pub const MP4: &str = "video/mp4";
+pub const MPEG_TS: &str = "video/mp2t";
 
 pub struct VirtualFile {
     pub mime: &'static str,

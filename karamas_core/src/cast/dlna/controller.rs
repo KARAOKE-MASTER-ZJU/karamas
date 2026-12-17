@@ -71,10 +71,17 @@ pub(crate) fn didl_lite_metadata(title: &str, media_url: &str, mime: Option<&str
     // NOTE: avoid strict DLNA.ORG_PN profile binding; some renderers reject when profile ≠ actual.
     // Start permissive, then tighten if needed.
     let mime = mime.unwrap_or_else(|| {
-        if media_url.contains(".m3u8") {
-            "application/vnd.apple.mpegurl"
-        } else {
-            crate::media::virtual_file::MP4
+        let path = media_url.split(['?', '#', '|']).next().unwrap_or_default();
+        match path
+            .rsplit('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "ts" => crate::media::virtual_file::MPEG_TS,
+            "m3u8" => "application/vnd.apple.mpegurl",
+            _ => crate::media::virtual_file::MP4,
         }
     });
 

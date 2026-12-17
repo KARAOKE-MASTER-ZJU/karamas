@@ -8,12 +8,18 @@ use url::Url;
 
 pub(crate) const MAX_PLAYLIST_BYTES: usize = 2 * 1024 * 1024;
 
+pub(crate) struct Segment {
+    pub url: Url,
+    pub start: Duration,
+}
+
 pub(crate) struct VodPlaylist {
     pub url: Url,
     pub text: String,
     pub referer: String,
     pub quality: Quality,
     pub duration_secs: u32,
+    pub segments: Option<Vec<Segment>>,
 }
 
 pub(crate) fn is_vod(text: &str) -> bool {
@@ -107,8 +113,10 @@ impl VodPlaylist {
         if !text.starts_with("#EXTM3U") || !is_vod(&text) {
             return Err(invalid("没有完整的 HLS 点播清单"));
         }
+        let mut segments = Vec::new();
         let mut total = Duration::ZERO;
         let mut duration = None;
+        let mut can_join = true;
         for line in text.lines().map(str::trim).filter(|s| !s.is_empty()) {
             if let Some(info) = line.strip_prefix("#EXTINF:") {
                 let secs = info
@@ -123,8 +131,27 @@ impl VodPlaylist {
                 if value.is_zero() || duration.replace(value).is_some() {
                     return Err(invalid("HLS 分片时长或地址无效"));
                 }
-            } else if !line.starts_with('#') {
-                media_url(&url, line)?;
+            } else if line.starts_with('#') {
+                // 字节范围、缺片和不连续的时间轴都不能按完整文件顺序拼接。
+                if matches!(
+                    line.split(':').next().unwrap_or_default(),
+                    "#EXT-X-KEY"
+                        | "#EXT-X-MAP"
+                        | "#EXT-X-DISCONTINUITY"
+                        | "#EXT-X-BYTERANGE"
+                        | "#EXT-X-GAP"
+                        | "#EXT-X-I-FRAMES-ONLY"
+                ) {
+                    can_join = false;
+                }
+            } else {
+                let segment_url = media_url(&url, line)?;
+                let name = segment_url.path().rsplit('/').next().unwrap_or_default();
+                can_join &= !name.contains('.') || name.to_ascii_lowercase().ends_with(".ts");
+                segments.push(Segment {
+                    url: segment_url,
+                    start: total,
+                });
                 let segment_duration = duration
                     .take()
                     .ok_or_else(|| invalid("缺少 HLS 分片时长"))?;
@@ -133,7 +160,7 @@ impl VodPlaylist {
                     .ok_or_else(|| invalid("HLS 时长溢出"))?;
             }
         }
-        if total.is_zero() || duration.is_some() {
+        if segments.is_empty() || duration.is_some() {
             return Err(invalid("HLS 点播清单缺少分片"));
         }
         let duration_secs =
@@ -144,6 +171,7 @@ impl VodPlaylist {
             referer,
             quality,
             duration_secs,
+            segments: can_join.then_some(segments),
         })
     }
 }
@@ -169,5 +197,47 @@ mod tests {
         let retained = selected.master.unwrap();
         assert!(retained.contains("audio.m3u8"));
         assert!(!retained.contains("high.m3u8"));
+    }
+
+    // 加密、独立初始化和时间轴跳变都依赖 HLS 标签，不能只发送分片内容。
+    #[tokio::test]
+    async fn playlists_requiring_hls_use_the_proxy_only_when_allowed() {
+        use crate::{
+            cast::MediaFormat,
+            media::session::{MediaSessions, SessionMedia},
+        };
+        let sessions = MediaSessions::default();
+        let client = reqwest::Client::new();
+        let url = "https://cdn.example/vod/index.m3u8";
+        for (tag, segment) in [
+            ("#EXT-X-KEY:METHOD=AES-128,URI=\"key\"", "a.ts"),
+            ("#EXT-X-MAP:URI=\"init.mp4\"", "a.ts"),
+            ("#EXT-X-DISCONTINUITY", "a.ts"),
+            ("#EXT-X-BYTERANGE:188@0", "a.ts"),
+            ("", "a.m4s"),
+        ] {
+            let vod = || {
+                VodPlaylist::parse(
+                    Url::parse(url).unwrap(),
+                    format!("#EXTM3U\n{tag}\n#EXTINF:5,\n{segment}\n#EXT-X-ENDLIST\n"),
+                    "https://cdn.example/".into(),
+                    Quality::P720,
+                )
+                .unwrap()
+            };
+            assert!(vod().segments.is_none());
+            let session = sessions.activate_with_format(url, Quality::P720, MediaFormat::Mp4);
+            assert!(matches!(
+                session.prepare_vod(&client, vod()).await.unwrap(),
+                SessionMedia::VodHls(_)
+            ));
+            let restricted = sessions.activate_with_formats(
+                url,
+                Quality::P720,
+                MediaFormat::Mp4,
+                &[MediaFormat::Mp4],
+            );
+            assert!(restricted.prepare_vod(&client, vod()).await.is_err());
+        }
     }
 }

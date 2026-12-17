@@ -1,6 +1,7 @@
 //! HLS 上游清单、资源代理与 DASH 分轨清单生成。
 pub(crate) mod playlist;
 mod proxy;
+pub(crate) mod ts;
 use futures_util::StreamExt;
 pub use proxy::HlsProxy;
 pub(crate) use proxy::Resource;

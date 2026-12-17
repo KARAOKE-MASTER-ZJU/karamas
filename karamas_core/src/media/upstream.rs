@@ -31,6 +31,16 @@ pub async fn fetch_range(
     range: Range<u64>,
     total: u64,
 ) -> io::Result<Bytes> {
+    fetch_source_range(client, url, range, total, None).await
+}
+
+pub(crate) async fn fetch_source_range(
+    client: &reqwest::Client,
+    url: &str,
+    range: Range<u64>,
+    total: u64,
+    segment_referer: Option<&str>,
+) -> io::Result<Bytes> {
     if range.start >= range.end || range.end > total || range.end - range.start > MAX_RANGE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -40,7 +50,7 @@ pub async fn fetch_range(
     let response = client
         .get(url)
         .header("User-Agent", crate::media::upstream::user_agent(url))
-        .header("Referer", crate::media::upstream::referer(url))
+        .header("Referer", segment_referer.unwrap_or_else(|| referer(url)))
         .header("Accept-Encoding", "identity")
         .header("Range", format!("bytes={}-{}", range.start, range.end - 1))
         .timeout(Duration::from_secs(10))
@@ -53,6 +63,32 @@ pub async fn fetch_range(
             "upstream HTTP {} while requesting {expected}",
             response.status()
         )));
+    }
+    // 部分 HLS 服务只提供完整分片。仅在长度和 HEAD 一致时按需截取，
+    // MP4 轨道仍要求上游严格返回所请求的 Range。
+    if segment_referer.is_some()
+        && response.status() == reqwest::StatusCode::OK
+        && response.content_length() == Some(total)
+    {
+        let mut stream = response.bytes_stream();
+        let mut result = BytesMut::with_capacity((range.end - range.start) as usize);
+        let mut offset = 0;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| io::Error::other(e.without_url()))?;
+            let end = offset + chunk.len() as u64;
+            if end > range.start {
+                let start = range.start.saturating_sub(offset) as usize;
+                result.extend_from_slice(&chunk[start..(end.min(range.end) - offset) as usize]);
+            }
+            if end >= range.end {
+                return Ok(result.freeze());
+            }
+            offset = end;
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "TS 分片不完整",
+        ));
     }
     if response.status() != reqwest::StatusCode::PARTIAL_CONTENT
         || response

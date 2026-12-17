@@ -185,6 +185,7 @@ pub(super) async fn resolve_hls(
         // 多轨清单必须从主清单起播，单独发送视频分片会丢失外部音轨。
         vod.url = root;
         vod.text = master;
+        vod.segments = None;
     }
     Ok(Source::Vod(vod))
 }

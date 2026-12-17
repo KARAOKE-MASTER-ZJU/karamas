@@ -56,6 +56,7 @@ impl Drop for Block {
 pub struct SongCache {
     client: reqwest::Client,
     sources: Vec<RemoteSource>,
+    segment_referer: Option<String>,
     directory: Arc<Directory>,
     blocks: Mutex<HashMap<Key, Arc<Block>>>,
     hot: Mutex<VecDeque<(Key, Bytes)>>,
@@ -127,6 +128,7 @@ impl SongCache {
         Ok(Self {
             client,
             sources,
+            segment_referer: None,
             directory,
             blocks: Mutex::new(HashMap::new()),
             hot: Mutex::new(VecDeque::new()),
@@ -141,6 +143,11 @@ impl SongCache {
             requests: AtomicU64::new(0),
             hits: AtomicU64::new(0),
         })
+    }
+
+    pub(crate) fn with_segment_referer(mut self, referer: String) -> Self {
+        self.segment_referer = Some(referer);
+        self
     }
 
     /// 取消当前歌曲的缓存读取和响应流。
@@ -311,7 +318,9 @@ impl SongCache {
                 let end = start.saturating_add(self.block_bytes).min(remote.len);
                 self.requests.fetch_add(1, Ordering::Relaxed);
                 let fetch_started = std::time::Instant::now();
-                let bytes = fetch_range(&self.client, &remote.url, start..end, remote.len).await?;
+                let bytes = super::upstream::fetch_source_range(
+                    &self.client, &remote.url, start..end, remote.len, self.segment_referer.as_deref()
+                ).await?;
                 log::trace!(target: "DLNA1080_CACHE", "缓存未命中下载: source={}, offset={}, bytes={}, fetch_ms={}", key.0, start, bytes.len(), fetch_started.elapsed().as_millis());
                 // A dropped async filesystem write can continue on Tokio's worker.
                 // Publish atomically from a unique staging file; keep the block pinned

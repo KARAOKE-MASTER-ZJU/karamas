@@ -149,7 +149,7 @@ impl Video {
         session: &MediaSession,
     ) -> io::Result<SessionMedia> {
         let source = self.resolve(client, session.quality).await?;
-        session.prepare_vod(source.playlist).await
+        session.prepare_vod(client, source.playlist).await
     }
 
     pub(crate) async fn resolve_direct(

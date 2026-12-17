@@ -1,7 +1,7 @@
 //! 虚拟文件的 HTTP 响应，Range 偏移量相对于完整输出文件。
 use crate::{
     media::cache::{BLOCK_BYTES, SongCache},
-    media::virtual_file::{ReadPart, VirtualFile},
+    media::virtual_file::{MPEG_TS, ReadPart, VirtualFile},
 };
 use actix_web::{HttpRequest, HttpResponse, http::Method};
 use futures_util::StreamExt;
@@ -122,7 +122,11 @@ pub fn serve(
         .insert_header(("transferMode.dlna.org", "Streaming"))
         .insert_header(("contentFeatures.dlna.org", "DLNA.ORG_OP=01;DLNA.ORG_CI=0"));
     if req.method() == Method::HEAD {
-        return response.finish();
+        // 让 actix 在 HEAD 和 GET 上都保留完整的 Content-Length。
+        return response.body(actix_web::body::SizedStream::new(
+            file.len,
+            futures_util::stream::empty::<Result<bytes::Bytes, std::io::Error>>(),
+        ));
     }
     let parts = match file.read_plan(range.clone()) {
         Ok(parts) => parts,
@@ -159,6 +163,8 @@ pub fn serve(
     let mut emitted = 0u64;
     let mut reported = false;
     let range_start = range.start;
+    // TS 的一项可能是整片，探测头尾时无需像交织的 MP4 采样那样同时预读几十项。
+    let read_ahead = if file.mime == MPEG_TS { 2 } else { 32 };
     let stream = futures_util::stream::iter(parts)
         .map(move |part| {
             let cache = cache.clone();
@@ -170,7 +176,7 @@ pub fn serve(
                 }
             }
         })
-        .buffered(32)
+        .buffered(read_ahead)
         .inspect(move |result| {
             if let Ok(bytes) = result {
                 if emitted == 0 {
@@ -189,7 +195,10 @@ pub fn serve(
                 if epoch.changed().await.is_err() { break; }
             }
         });
-    response.streaming(stream)
+    response.body(actix_web::body::SizedStream::new(
+        range.end - range.start,
+        stream,
+    ))
 }
 
 #[cfg(test)]
