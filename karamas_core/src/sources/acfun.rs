@@ -211,6 +211,7 @@ impl Video {
             quality: source.playlist.quality,
             format: MediaFormat::Hls,
             duration_secs: Some(source.duration_secs),
+            live: false,
         })
     }
 

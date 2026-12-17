@@ -180,6 +180,51 @@ impl MediaMode {
     }
 }
 
+/// 接收端在加载或起播时拒绝媒体后，只尝试当前歌曲尚未用过的格式。
+pub(crate) struct PlaybackFormats {
+    pub mode: MediaMode,
+    pub allowed: Vec<MediaFormat>,
+    pub rejected: Option<MediaFormat>,
+}
+
+impl PlaybackFormats {
+    pub fn new(mode: MediaMode) -> Self {
+        Self {
+            mode,
+            allowed: mode.formats().to_vec(),
+            rejected: None,
+        }
+    }
+
+    pub async fn retry(&mut self, song: &str) -> bool {
+        let Some(rejected) = self.rejected.take() else {
+            return false;
+        };
+        if !self.allowed.contains(&rejected) {
+            return false;
+        }
+        self.allowed.retain(|f| *f != rejected);
+        if self.allowed.is_empty() {
+            return false;
+        }
+        let Ok(qualities) = crate::sources::get_media_qualities(song).await else {
+            return false;
+        };
+        self.allowed
+            .retain(|f| qualities.iter().any(|item| item.formats.contains(f)));
+        !self.allowed.is_empty()
+    }
+}
+
+pub(crate) fn format_order(
+    preferred: MediaFormat,
+    allowed: &[MediaFormat],
+) -> impl Iterator<Item = MediaFormat> + '_ {
+    std::iter::once(preferred)
+        .filter(move |f| allowed.contains(f))
+        .chain(allowed.iter().copied().filter(move |f| *f != preferred))
+}
+
 /// 原模式优先，没有候选时按 MP4、DASH、TS、HLS 的顺序选择其他模式。
 /// 每种模式都优先选择不高于目标的最高档，只有更高档时选择其中最低档。
 pub fn select_media_quality(

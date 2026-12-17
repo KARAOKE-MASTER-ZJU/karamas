@@ -150,4 +150,21 @@ mod tests {
         let error = available_qualities(&[vod], Direct { hls: false }, None).unwrap_err();
         assert!(error.contains("反向代理") && error.contains("HLS"));
     }
+
+    #[test]
+    fn unavailable_preference_falls_back_in_mode_order() {
+        use crate::cast::select_media_quality;
+        let choose = |preferred, formats: &[MediaFormat]| {
+            select_media_quality(
+                (Quality::P720, preferred),
+                formats.iter().map(|f| (Quality::P720, *f)),
+            )
+            .map(|point| point.1)
+        };
+        assert_eq!(choose(Ts, &[Hls, Dash, Mp4]), Some(Mp4));
+        assert_eq!(choose(Mp4, &[Hls, Dash]), Some(Dash));
+        assert_eq!(choose(Mp4, &[Hls, Ts]), Some(Ts));
+        assert_eq!(choose(Hls, &[Ts, Hls]), Some(Hls));
+        assert_eq!(choose(Ts, &[]), None);
+    }
 }

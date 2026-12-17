@@ -174,48 +174,62 @@ impl LocalCaster {
         let (quality, format, volume, muted) = {
             let mut state = self.state.lock().unwrap();
             state.song = Some(song.to_owned());
+            state.actual_quality = None;
             state.live = false;
             state.report = None;
             (state.quality, state.format, state.volume, state.muted)
         };
-        self.command(LocalAction::Loading).await?;
-        let session = self
-            .sessions
-            .activate_local_with_format(song, quality, format);
-        let media = match session.prepare(&self.client).await {
-            Ok(media) => media,
-            Err(error) => {
-                let message = format!("准备本地视频失败：{error}");
-                let _ = self
-                    .command(LocalAction::Error {
-                        message: message.clone(),
-                    })
-                    .await;
-                return Err(CastError::Device(message));
+        let mut formats = super::PlaybackFormats::new(super::MediaMode::Local);
+        loop {
+            self.command(LocalAction::Loading).await?;
+            let session =
+                self.sessions
+                    .activate(song, quality, format, &formats.allowed, false, true);
+            let media = match session.prepare(&self.client).await {
+                Ok(media) => media,
+                Err(error) => {
+                    let message = format!("准备本地视频失败：{error}");
+                    let _ = self
+                        .command(LocalAction::Error {
+                            message: message.clone(),
+                        })
+                        .await;
+                    return Err(CastError::Device(message));
+                }
+            };
+            let live = session.is_live();
+            self.state.lock().unwrap().live = live;
+            let result = self
+                .command(LocalAction::Load {
+                    url: format!(
+                        "http://127.0.0.1:{}/{}",
+                        self.port,
+                        self.sessions.proxy_path(&session.path()),
+                    ),
+                    media_type: media.playback_type(),
+                    filesize: match media.as_ref() {
+                        crate::media::session::SessionMedia::Flv { filesize, .. } => *filesize,
+                        _ => None,
+                    },
+                    live,
+                    position: if live { 0 } else { position },
+                    playing,
+                    volume,
+                    muted,
+                })
+                .await;
+            if let Err(error) = result {
+                if !live && !session.is_stopped() {
+                    formats.rejected = Some(session.resolved_quality().1);
+                    if formats.retry(song).await {
+                        continue;
+                    }
+                }
+                return Err(error);
             }
-        };
-        let live = session.is_live();
-        self.state.lock().unwrap().live = live;
-        self.command(LocalAction::Load {
-            url: format!(
-                "http://127.0.0.1:{}/{}",
-                self.port,
-                self.sessions.proxy_path(&session.path()),
-            ),
-            media_type: media.playback_type(),
-            filesize: match media.as_ref() {
-                crate::media::session::SessionMedia::Flv { filesize, .. } => *filesize,
-                _ => None,
-            },
-            live,
-            position: if live { 0 } else { position },
-            playing,
-            volume,
-            muted,
-        })
-        .await?;
-        self.state.lock().unwrap().actual_quality = Some(session.resolved_quality());
-        Ok(())
+            self.state.lock().unwrap().actual_quality = Some(session.resolved_quality());
+            return Ok(());
+        }
     }
 
     fn fresh_report(state: &State) -> Option<&LocalReport> {
@@ -423,7 +437,7 @@ impl Caster for LocalCaster {
     }
     fn get_media_format(&self) -> Option<MediaFormat> {
         let state = self.state.lock().unwrap();
-        Some(state.actual_quality.map_or(state.format, |actual| actual.1))
+        state.actual_quality.map(|actual| actual.1)
     }
     fn is_live(&self) -> bool {
         self.state.lock().unwrap().live

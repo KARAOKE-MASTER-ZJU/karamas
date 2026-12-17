@@ -5,7 +5,8 @@ use std::net::IpAddr;
 use crate::cast::dlna::controller::{DlnaController, DlnaDevice};
 use crate::cast::dlna::playback::DlnaPlayback;
 use crate::cast::{
-    Capabilities, CastError, Caster, MediaFormat, PlaybackSnapshot, Progress, Quality, SongRef,
+    Capabilities, CastError, Caster, MediaFormat, MediaMode, PlaybackFormats, PlaybackSnapshot,
+    Progress, Quality, SongRef,
 };
 
 /// Dlna投屏器
@@ -62,34 +63,58 @@ impl DlnaCaster {
     async fn reload_song_at(
         &self,
         song: &str,
+        position: u32,
+        reason: &str,
+    ) -> Result<(), CastError> {
+        let sequence = self
+            .seek_sequence
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let mut formats = PlaybackFormats::new(MediaMode::dlna());
+        loop {
+            let result = self.load_media(song, position, reason, &mut formats).await;
+            if result.is_ok() || !formats.retry(song).await {
+                return result;
+            }
+            if sequence
+                != self
+                    .seek_sequence
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return Err(CastError::Device("播放请求已过期".into()));
+            }
+        }
+    }
+
+    async fn load_media(
+        &self,
+        song: &str,
         mut position: u32,
         reason: &str,
+        formats: &mut PlaybackFormats,
     ) -> Result<(), CastError> {
         let started = std::time::Instant::now();
         let preferred = crate::cast::dlna::settings::get_dlna_media_quality();
         let mut quality = preferred.0;
         let mut selected = None;
         let mut mime = None;
-        let direct = crate::cast::dlna::settings::get_dlna_direct();
-        let hls_enabled = crate::cast::dlna::settings::get_dlna_hls_direct();
-        let hls_direct = direct && hls_enabled && crate::sources::supports_split_tracks(song);
+        let mode = formats.mode;
+        let direct = matches!(mode, MediaMode::Direct { .. });
+        let hls_direct = direct
+            && formats.allowed.contains(&MediaFormat::Hls)
+            && crate::sources::supports_split_tracks(song);
         let format = preferred.1;
         let sequence = self
             .seek_sequence
             .load(std::sync::atomic::Ordering::Relaxed);
         let session = self.sessions.as_ref().map(|sessions| {
-            if hls_direct {
-                sessions.activate_hls_with_format(song, preferred.0, format)
-            } else if !hls_enabled {
-                sessions.activate_with_formats(
-                    song,
-                    preferred.0,
-                    format,
-                    &[MediaFormat::Mp4, MediaFormat::Dash],
-                )
-            } else {
-                sessions.activate_with_format(song, preferred.0, format)
-            }
+            sessions.activate(
+                song,
+                preferred.0,
+                format,
+                &formats.allowed,
+                hls_direct,
+                false,
+            )
         });
         // 直连前识别需要代理的直播页面。代理模式取源时再判断，避免重复请求普通链接。
         let mut live = if !direct && session.is_some() {
@@ -112,7 +137,8 @@ impl DlnaCaster {
         let hls_direct = hls_direct && !live;
         let session = session.filter(|_| !direct || hls_direct);
         let media_url = if direct && !hls_direct {
-            let media = resolve_direct_url(&self.media_client, song, preferred.0, format).await?;
+            let media =
+                resolve_direct_url(&self.media_client, song, preferred.0, format, mode).await?;
             if sequence
                 != self
                     .seek_sequence
@@ -121,6 +147,13 @@ impl DlnaCaster {
                 return Err(CastError::Device("播放请求已过期".into()));
             }
             quality = media.quality;
+            live = media.live;
+            if live {
+                position = 0;
+            }
+            if media.format == MediaFormat::Hls {
+                mime = Some("application/vnd.apple.mpegurl");
+            }
             selected = Some((quality, media.format));
             if let (Some(sessions), Some(duration)) = (&self.sessions, media.duration_secs) {
                 sessions
@@ -229,6 +262,9 @@ impl DlnaCaster {
             .set_avtransport_url(&self.device, &transport_uri, &metadata)
             .await
             .map_err(|error| {
+                if !live {
+                    formats.rejected = selected.map(|(_, format)| format);
+                }
                 self.failure(
                     if direct {
                         "设置直连媒体地址"
@@ -246,7 +282,12 @@ impl DlnaCaster {
         self.controller
             .play_for_cast(&self.device)
             .await
-            .map_err(|error| self.failure("发送播放指令", error))?;
+            .map_err(|error| {
+                if !live {
+                    formats.rejected = selected.map(|(_, format)| format);
+                }
+                self.failure("发送播放指令", error)
+            })?;
         let play_ms = play_started.elapsed().as_millis();
         if let Some(session) = &session {
             self.loaded_generation
@@ -302,23 +343,27 @@ async fn resolve_direct_url(
     song: &str,
     quality: Quality,
     format: MediaFormat,
+    mode: MediaMode,
 ) -> Result<DirectMedia, CastError> {
     if let Some(video) = crate::sources::acfun::parse_url(song)
         .map_err(|error| CastError::Device(error.to_string()))?
     {
+        if !mode.formats().contains(&MediaFormat::Hls) {
+            return Err(CastError::Device(mode.unavailable().into()));
+        }
         return video
             .resolve_direct(client, quality)
             .await
             .map_err(|error| CastError::Device(error.to_string()));
     }
     if crate::sources::youtube::is_youtube_url(song) {
-        return Err(CastError::Device(
-            "此媒体需要在线混流，请启用 DLNA 媒体代理".into(),
-        ));
+        return Err(CastError::Device(mode.unavailable().into()));
     }
     let bilibili = crate::sources::bilibili::parse_bilibili_video(song);
     if bilibili.is_err() && (song.starts_with("http://") || song.starts_with("https://")) {
-        return Ok(DirectMedia::mp4(song.to_owned(), quality));
+        return crate::sources::http::resolve_direct(client, song, quality, mode)
+            .await
+            .map_err(|e| CastError::Device(e.to_string()));
     }
     let (bvid, page) = bilibili.map_err(CastError::Device)?;
     let resolved = crate::sources::bilibili::get_bilibili_media_with_format(
@@ -372,6 +417,8 @@ impl Caster for DlnaCaster {
     /// 播放曲目
     async fn play_song(&self, song: &SongRef) -> Result<(), CastError> {
         self.playback().begin_song();
+        super::settings::clear_actual_quality();
+        self.live.store(false, std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut current) = self.current_song.lock() {
             *current = Some(song.0.clone());
         }
@@ -603,9 +650,6 @@ impl Caster for DlnaCaster {
         quality: Quality,
         format: MediaFormat,
     ) -> Result<(), CastError> {
-        if format == MediaFormat::Hls && !crate::cast::dlna::settings::get_dlna_hls_direct() {
-            return Err(CastError::Device("请先开启 HLS 播放".into()));
-        }
         let previous = crate::cast::dlna::settings::get_dlna_media_quality();
         if previous == (quality, format)
             && self.get_quality()? == quality
@@ -645,7 +689,7 @@ impl Caster for DlnaCaster {
     }
 
     fn get_media_format(&self) -> Option<MediaFormat> {
-        Some(crate::cast::dlna::settings::get_dlna_actual_quality().1)
+        super::settings::actual_format()
     }
 
     fn is_live(&self) -> bool {
@@ -670,9 +714,10 @@ mod tests {
     async fn direct_url_preserves_signed_mp4_and_rejects_unsupported_sources() {
         let client = crate::media::upstream::client().unwrap();
         let preferred = (super::Quality::P720, super::MediaFormat::Mp4);
+        let mode = super::MediaMode::Direct { hls: false };
         let url = "https://cdn.example/video.mp4?token=a%2Bb&expires=42";
         assert_eq!(
-            resolve_direct_url(&client, url, preferred.0, preferred.1)
+            resolve_direct_url(&client, url, preferred.0, preferred.1, mode)
                 .await
                 .unwrap()
                 .url,
@@ -683,13 +728,14 @@ mod tests {
                 &client,
                 "https://www.youtube.com/watch?v=test",
                 preferred.0,
-                preferred.1
+                preferred.1,
+                mode
             )
             .await
             .is_err()
         );
         assert!(
-            resolve_direct_url(&client, "invalid-page0", preferred.0, preferred.1)
+            resolve_direct_url(&client, "invalid-page0", preferred.0, preferred.1, mode)
                 .await
                 .is_err()
         );

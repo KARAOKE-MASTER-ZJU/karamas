@@ -20,6 +20,7 @@ pub(crate) struct DirectMedia {
     pub quality: Quality,
     pub format: MediaFormat,
     pub duration_secs: Option<u32>,
+    pub live: bool,
 }
 
 impl DirectMedia {
@@ -29,6 +30,7 @@ impl DirectMedia {
             quality,
             format: MediaFormat::Mp4,
             duration_secs: None,
+            live: false,
         }
     }
 }

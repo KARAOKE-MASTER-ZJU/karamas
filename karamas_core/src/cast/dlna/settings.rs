@@ -65,6 +65,18 @@ pub fn get_dlna_actual_quality() -> (Quality, MediaFormat) {
     quality.actual.unwrap_or(quality.preferred)
 }
 
+pub(super) fn clear_actual_quality() {
+    DLNA_QUALITY.lock().unwrap().actual = None;
+}
+
+pub(super) fn actual_format() -> Option<MediaFormat> {
+    DLNA_QUALITY
+        .lock()
+        .unwrap()
+        .actual
+        .map(|(_, format)| format)
+}
+
 pub fn set_dlna_actual_quality(quality: (Quality, MediaFormat)) {
     DLNA_QUALITY.lock().unwrap().actual = Some(quality);
 }

@@ -11,6 +11,7 @@ use url::Url;
 static YOUTUBE_CLIENT: OnceCell<Innertube> = OnceCell::const_new();
 
 pub struct YoutubeDash {
+    pub quality: crate::cast::Quality,
     pub video_url: String,
     pub audio_url: String,
     pub duration_secs: u32,
@@ -189,6 +190,11 @@ async fn resolve_inner(input: &str, max_height: u32) -> io::Result<YoutubeDash> 
         .and_then(|details| details.length_seconds.parse().ok())
         .unwrap_or(0);
     Ok(YoutubeDash {
+        quality: if video.height.unwrap_or(max_height) > 720 {
+            crate::cast::Quality::P1080
+        } else {
+            crate::cast::Quality::P720
+        },
         video_url,
         audio_url,
         duration_secs,
@@ -290,10 +296,12 @@ mod tests {
         use std::{collections::HashMap, sync::Arc};
 
         let sessions = Arc::new(MediaSessions::default());
-        let session = sessions.activate_with_format(
+        // 这里验证 DASH 的索引和范围读取，允许回退到 HLS 会掩盖取源错误。
+        let session = sessions.activate_with_formats(
             "https://www.youtube.com/watch?v=_1gTMhvRtB8",
             quality,
             crate::cast::MediaFormat::Dash,
+            &[crate::cast::MediaFormat::Dash],
         );
         let started = std::time::Instant::now();
         let client = reqwest::Client::new();

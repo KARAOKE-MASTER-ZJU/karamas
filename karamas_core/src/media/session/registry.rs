@@ -1,6 +1,6 @@
 //! 当前会话的切换与失效、代次标识和代理资源路径。
 use super::MediaSession;
-use crate::cast::{MediaFormat, Quality};
+use crate::cast::{MediaFormat, MediaMode, Quality};
 use std::{
     io,
     sync::{
@@ -71,7 +71,7 @@ impl MediaSessions {
             song,
             quality,
             format,
-            &[MediaFormat::Mp4, MediaFormat::Dash, MediaFormat::Hls],
+            MediaMode::Proxy { hls: true }.formats(),
         )
     }
 
@@ -85,7 +85,7 @@ impl MediaSessions {
             song,
             quality,
             format,
-            &[MediaFormat::Mp4, MediaFormat::Dash, MediaFormat::Hls],
+            MediaMode::Local.formats(),
             false,
             true,
         )
@@ -112,13 +112,13 @@ impl MediaSessions {
             song,
             quality,
             format,
-            &[MediaFormat::Mp4, MediaFormat::Hls],
+            MediaMode::Direct { hls: true }.formats(),
             true,
             false,
         )
     }
 
-    fn activate(
+    pub(crate) fn activate(
         &self,
         song: &str,
         quality: Quality,

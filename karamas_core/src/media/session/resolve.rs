@@ -1,7 +1,7 @@
 //! 识别媒体来源、选择可用清晰度并准备 DASH、HLS 或直播媒体。
 use super::{MediaSession, PlaybackMediaType, SessionMedia, cache_root, stopped};
 use crate::{
-    cast::{MediaFormat, Quality, select_media_quality},
+    cast::{MediaFormat, Quality, format_order, select_media_quality},
     media::{
         cache::{RemoteSource, SongCache},
         hls::{HlsProxy, playlist::VodPlaylist, ts},
@@ -54,12 +54,19 @@ impl MediaSession {
                 };
             let format = if media.playback_type() == PlaybackMediaType::Hls {
                 MediaFormat::Hls
+            } else if matches!(media, SessionMedia::Direct(_))
+                && crate::sources::http::original_format(&self.song) == Some(MediaFormat::Ts)
+            {
+                if !self.allows_format(MediaFormat::Ts) {
+                    return Err(io::Error::other("单个 TS 文件需要使用 DLNA 媒体反向代理"));
+                }
+                MediaFormat::Ts
             } else {
                 MediaFormat::Mp4
             };
             let quality = match &media {
                 SessionMedia::Live(media) => media.quality(),
-                _ => self.quality,
+                _ => Quality::Original,
             };
             self.set_resolved_quality(quality, format);
             return Ok(media);
@@ -83,65 +90,94 @@ impl MediaSession {
             return Ok(SessionMedia::Live(media));
         }
         if crate::sources::youtube::is_youtube_url(&self.song) {
-            let selected = select_media_quality(
-                (self.quality, self.format),
-                self.allowed_formats
-                    .iter()
-                    .copied()
-                    .filter(|format| *format != MediaFormat::Mp4)
-                    .flat_map(|format| {
-                        [Quality::P720, Quality::P1080].map(|quality| (quality, format))
-                    }),
-            )
-            .ok_or_else(|| io::Error::other("YouTube 没有符合目标的可选清晰度"))?;
-            let max_height = match selected.0 {
-                Quality::P1080 => 1080,
-                _ => 720,
+            let formats = || {
+                format_order(self.format, &self.allowed_formats)
+                    .filter(|f| matches!(f, MediaFormat::Dash | MediaFormat::Hls))
             };
-            let tracks = crate::sources::youtube::resolve(&self.song, max_height).await?;
-            log::info!(target: "DLNA1080", "YouTube 双轨就绪: generation={}, duration={}s", self.generation, tracks.duration_secs);
-            let media = self
-                .prepare_dash(
-                    client,
-                    &tracks.video_url,
-                    &tracks.audio_url,
-                    tracks.hls_tracks.as_ref(),
-                    selected.1,
-                )
-                .await?;
-            self.set_resolved_quality(selected.0, selected.1);
-            return Ok(media);
-        }
-        let bilibili = parse_bilibili_video(&self.song);
-        let (bvid, page) = bilibili.map_err(io::Error::other)?;
-        let resolved = get_bilibili_media_with_formats(
-            &bvid,
-            Some(page),
-            self.quality.as_qn(),
-            self.format,
-            &self.allowed_formats,
-        )
-        .await
-        .map_err(io::Error::other)?;
-        let media = match resolved.media {
-            BilibiliMedia::Direct { url } => self.prepare_mp4(client, url).await?,
-            BilibiliMedia::Dash {
-                video_url,
-                audio_url,
-                ..
-            } => {
-                self.prepare_dash(
-                    client,
-                    &video_url,
-                    &audio_url,
-                    resolved.hls_tracks.as_ref(),
-                    resolved.format,
-                )
-                .await?
+            let (quality, _) = select_media_quality(
+                (self.quality, self.format),
+                formats().flat_map(|format| [Quality::P720, Quality::P1080].map(|q| (q, format))),
+            )
+            .ok_or_else(|| io::Error::other("YouTube 需要开启媒体反向代理或 HLS 播放"))?;
+            let tracks =
+                crate::sources::youtube::resolve(&self.song, quality.target_height()).await?;
+            let mut error = io::Error::other("YouTube 没有可用的分轨格式");
+            for format in formats() {
+                match self
+                    .prepare_dash(
+                        client,
+                        &tracks.video_url,
+                        &tracks.audio_url,
+                        tracks.hls_tracks.as_ref(),
+                        format,
+                    )
+                    .await
+                {
+                    Ok(media) => {
+                        self.set_resolved_quality(tracks.quality, format);
+                        if tracks.duration_secs > 0 {
+                            self.cache_duration(tracks.duration_secs).await;
+                        }
+                        return Ok(media);
+                    }
+                    Err(e) => error = e,
+                }
             }
-        };
-        self.set_resolved_quality(resolved.quality, resolved.format);
-        Ok(media)
+            return Err(error);
+        }
+
+        let (bvid, page) = parse_bilibili_video(&self.song).map_err(io::Error::other)?;
+        let mut remaining: Vec<_> = format_order(self.format, &self.allowed_formats)
+            .filter(|f| *f != MediaFormat::Ts)
+            .collect();
+        let mut error = io::Error::other("B 站没有可用的媒体格式");
+        // 查询返回的实际格式可能已回退，准备失败后只尝试尚未用过的格式。
+        while let Some(&preferred) = remaining.first() {
+            let resolved = match get_bilibili_media_with_formats(
+                &bvid,
+                Some(page),
+                self.quality.as_qn(),
+                preferred,
+                &remaining,
+            )
+            .await
+            {
+                Ok(resolved) => resolved,
+                Err(message) => {
+                    error = io::Error::other(message);
+                    remaining.remove(0);
+                    continue;
+                }
+            };
+            let result = match resolved.media {
+                BilibiliMedia::Direct { url } => self.prepare_mp4(client, url).await,
+                BilibiliMedia::Dash {
+                    video_url,
+                    audio_url,
+                    ..
+                } => {
+                    self.prepare_dash(
+                        client,
+                        &video_url,
+                        &audio_url,
+                        resolved.hls_tracks.as_ref(),
+                        resolved.format,
+                    )
+                    .await
+                }
+            };
+            match result {
+                Ok(media) => {
+                    self.set_resolved_quality(resolved.quality, resolved.format);
+                    return Ok(media);
+                }
+                Err(e) => {
+                    error = e;
+                    remaining.retain(|f| *f != resolved.format && *f != preferred);
+                }
+            }
+        }
+        Err(error)
     }
 
     pub(crate) async fn prepare_vod(
@@ -149,23 +185,33 @@ impl MediaSession {
         client: &reqwest::Client,
         vod: VodPlaylist,
     ) -> io::Result<SessionMedia> {
-        // 本机播放器直接消费 HLS。只有 DLNA 代理需要为设备生成可按字节定位的 TS。
-        let media = if !self.local
-            && !self.hls_direct
-            && let Some((file, sources)) = ts::prepare(client, &vod).await
-        {
-            cache_media(client, file, sources, Some(vod.referer))?
-        } else {
-            if !self.allows_format(MediaFormat::Hls) {
-                return Err(io::Error::other(
-                    "此视频需要 HLS，请在设置中开启「HLS 播放（实验性）」后重试",
-                ));
+        let mut error = io::Error::other("当前模式没有可用的点播格式，请开启 HLS 播放");
+        for format in format_order(self.format, &self.allowed_formats) {
+            let result = match format {
+                MediaFormat::Ts if !self.local && !self.hls_direct => {
+                    match ts::prepare(client, &vod).await {
+                        Some((file, sources)) => {
+                            cache_media(client, file, sources, Some(vod.referer.clone()))
+                        }
+                        None => Err(io::Error::other(
+                            "无法拼接 TS，请在设置中开启「HLS 播放（实验性）」后重试",
+                        )),
+                    }
+                }
+                MediaFormat::Hls => HlsProxy::vod(&vod.url, &vod.text, vod.referer.clone())
+                    .map(SessionMedia::VodHls),
+                _ => continue,
+            };
+            match result {
+                Ok(media) => {
+                    self.cache_duration(vod.duration_secs).await;
+                    self.set_resolved_quality(vod.quality, format);
+                    return Ok(media);
+                }
+                Err(e) => error = e,
             }
-            SessionMedia::VodHls(HlsProxy::vod(&vod.url, &vod.text, vod.referer)?)
-        };
-        self.cache_duration(vod.duration_secs).await;
-        self.set_resolved_quality(vod.quality, MediaFormat::Hls);
-        Ok(media)
+        }
+        Err(error)
     }
 
     /// 构建 DASH 媒体的 MP4 索引和歌曲缓存。

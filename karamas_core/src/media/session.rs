@@ -162,10 +162,10 @@ impl MediaSession {
     }
     /// 生成包含当前会话代次的媒体路径。
     pub fn path(&self) -> String {
-        if self.ready.get().and_then(|media| media.mime_type()) == Some(MPEG_TS) {
+        let format = self.resolved_quality().1;
+        if format == MediaFormat::Ts {
             return format!("__ktv_media/{}.ts", self.generation);
         }
-        let format = self.resolved_quality().1;
         if self.local && format != MediaFormat::Hls {
             format!("__ktv_media/{}/source", self.generation)
         } else if format == MediaFormat::Hls {

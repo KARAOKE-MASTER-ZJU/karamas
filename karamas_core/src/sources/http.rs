@@ -193,6 +193,42 @@ pub(crate) async fn resolve(
     }
 }
 
+pub(crate) async fn resolve_direct(
+    client: &reqwest::Client,
+    song: &str,
+    quality: Quality,
+    mode: crate::cast::MediaMode,
+) -> io::Result<super::DirectMedia> {
+    use super::DirectMedia;
+    match original_format(song) {
+        Some(MediaFormat::Mp4) => return Ok(DirectMedia::mp4(song.to_owned(), Quality::Original)),
+        Some(MediaFormat::Ts) => return Err(invalid("单个 TS 文件需要使用 DLNA 媒体反向代理")),
+        _ => {}
+    }
+    match resolve(client, song, quality).await? {
+        Source::Vod(vod) => {
+            if !mode.formats().contains(&MediaFormat::Hls) {
+                return Err(invalid(mode.unavailable()));
+            }
+            Ok(DirectMedia {
+                url: vod.url.into(),
+                quality: vod.quality,
+                format: MediaFormat::Hls,
+                duration_secs: Some(vod.duration_secs),
+                live: false,
+            })
+        }
+        Source::Live(_) => Ok(DirectMedia {
+            url: song.into(),
+            quality,
+            format: MediaFormat::Hls,
+            duration_secs: None,
+            live: true,
+        }),
+        _ => Ok(DirectMedia::mp4(song.into(), Quality::Original)),
+    }
+}
+
 pub(super) async fn qualities(
     client: &reqwest::Client,
     song: &str,
