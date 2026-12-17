@@ -2,7 +2,10 @@ use crate::{
     error::{CommandError, CommandResult},
     models::DlnaDeviceInfo,
 };
-use karamas_core::cast::bilibili::{self, BilibiliDevice, BilibiliSession};
+use karamas_core::cast::{
+    bilibili::{self, BilibiliDevice, BilibiliSession},
+    dlna::HostAddresses,
+};
 use tauri::ipc::Channel;
 
 /// 搜索局域网 DLNA 设备，保留空列表和搜索失败的区别。
@@ -15,13 +18,14 @@ pub async fn discover_dlna_devices<R: tauri::Runtime>(
     #[cfg(target_os = "android")]
     let _multicast = crate::platform::android::acquire_ssdp_multicast(&app).await;
 
+    let hosts = &HostAddresses::load();
     Ok(
         karamas_core::discover_devices_with_updates_core(move |device| {
-            let _ = on_device.send(device.into());
+            let _ = on_device.send(DlnaDeviceInfo::new(device, hosts));
         })
         .await?
         .iter()
-        .map(Into::into)
+        .map(|device| DlnaDeviceInfo::new(device, hosts))
         .collect(),
     )
 }
@@ -35,7 +39,7 @@ pub async fn discover_dlna_device<R: tauri::Runtime>(
     super::session::http_url(&url)?;
     crate::platform::ensure_network_access(&app).await?;
     let device = karamas_core::discover_device_from_url_core(url).await?;
-    Ok((&device).into())
+    Ok(DlnaDeviceInfo::new(&device, &HostAddresses::load()))
 }
 
 /// 使用调用方提供的会话查询 B站在线投屏设备。

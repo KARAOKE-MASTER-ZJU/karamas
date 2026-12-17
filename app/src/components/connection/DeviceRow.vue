@@ -30,9 +30,20 @@ const statusLabels = {
     <div class="device-info">
       <div class="device-heading">
         <h3>{{ device.name }}</h3>
-        <span v-if="status" class="connection-status" role="status">{{
-          statusLabels[status]
-        }}</span>
+        <div
+          v-if="(device.kind === 'dlna' && device.onThisHost) || status"
+          class="device-tags"
+        >
+          <span
+            v-if="device.kind === 'dlna' && device.onThisHost"
+            class="host-tag"
+            title="该设备位于本机（非局域网中的其他设备）"
+            >本机</span
+          >
+          <span v-if="status" class="connection-status" role="status">{{
+            statusLabels[status]
+          }}</span>
+        </div>
       </div>
       <p>
         {{
@@ -99,6 +110,23 @@ const statusLabels = {
 .device-heading h3 {
   min-width: 0;
   max-width: 100%;
+}
+.device-tags {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  gap: 6px;
+  max-width: 100%;
+}
+.host-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
 }
 .connection-status {
   flex-shrink: 0;

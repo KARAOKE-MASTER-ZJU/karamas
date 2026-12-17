@@ -9,6 +9,8 @@ export interface BilibiliSession {
 export interface DlnaDevice {
   name: string;
   location: string;
+  // 描述地址是本机网卡地址（含回环），不是局域网里的另一台机器。
+  onThisHost: boolean;
   // 本机乐播等投屏 App 的转发端，电视访问不到本机反向代理。
   leboBridge: boolean;
 }

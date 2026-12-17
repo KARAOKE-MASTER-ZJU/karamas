@@ -1,7 +1,7 @@
 use karamas_core::cast::{
     Capabilities,
     bilibili::BilibiliSession,
-    dlna::{DlnaDevice, is_lebo_bridge},
+    dlna::{DlnaDevice, HostAddresses},
 };
 use serde::{Deserialize, Serialize};
 
@@ -11,16 +11,19 @@ use serde::{Deserialize, Serialize};
 pub struct DlnaDeviceInfo {
     pub name: String,
     pub location: String,
+    /// 描述地址是本机网卡地址（含回环），不是局域网里的另一台机器。
+    pub on_this_host: bool,
     /// 本机乐播等投屏 App 的转发端，电视访问不到本机反向代理。
     pub lebo_bridge: bool,
 }
 
-impl From<&DlnaDevice> for DlnaDeviceInfo {
-    fn from(device: &DlnaDevice) -> Self {
+impl DlnaDeviceInfo {
+    pub fn new(device: &DlnaDevice, hosts: &HostAddresses) -> Self {
         Self {
             name: device.friendly_name.clone(),
             location: device.location.clone(),
-            lebo_bridge: is_lebo_bridge(&device.location),
+            on_this_host: hosts.hosts(&device.location),
+            lebo_bridge: hosts.hosts_lebo_bridge(&device.location),
         }
     }
 }
