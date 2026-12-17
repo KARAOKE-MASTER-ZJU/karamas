@@ -1,7 +1,10 @@
 //! MMF 使用的动态 SegmentTemplate/SegmentTimeline 描述，不处理媒体样本。
 use crate::{
     cast::Quality,
-    sources::live::{hex_key, invalid, media_url, target_height},
+    sources::{
+        http::{invalid, media_url},
+        live::{hex_key, target_height},
+    },
 };
 use roxmltree::{Document, Node};
 use std::{collections::BTreeMap, io, time::Instant};

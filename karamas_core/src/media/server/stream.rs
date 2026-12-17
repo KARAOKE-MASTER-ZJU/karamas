@@ -1,9 +1,6 @@
-//! 直播资源沿用当前媒体会话的 token、设备和代次校验。
+//! 在当前会话内提供 HLS 清单、远端资源和已解密的本地分片。
 use super::hls::{cors, serve_track_with_referer};
-use crate::media::{
-    live::{LiveMedia, Resource},
-    session::MediaSession,
-};
+use crate::media::{hls::Resource, session::MediaSession};
 use actix_files::NamedFile;
 use actix_web::{
     HttpRequest, HttpResponse,
@@ -20,13 +17,13 @@ pub(super) async fn serve(
     req: &HttpRequest,
     client: &reqwest::Client,
     session: Arc<MediaSession>,
-    media: &LiveMedia,
     name: &str,
+    resource: impl std::future::Future<Output = std::io::Result<Resource>>,
 ) -> Result<HttpResponse, actix_web::Error> {
     let resource = tokio::select! {
         biased;
         _ = session.cancelled() => return Ok(cors(&mut HttpResponse::Gone()).finish()),
-        resource = media.resource(client, name) => resource,
+        resource = resource => resource,
     };
     let resource = match resource {
         Ok(resource) => resource,
@@ -36,8 +33,8 @@ pub(super) async fn serve(
         Err(error) => return Err(actix_web::error::ErrorBadGateway(error)),
     };
     match resource {
-        Resource::Remote(url) => {
-            serve_track_with_referer(req, client, session, url.as_str(), media.referer()).await
+        Resource::Remote { url, referer } => {
+            serve_track_with_referer(req, client, session, url.as_str(), &referer).await
         }
         Resource::Playlist(text) => {
             let mut response = HttpResponse::Ok();

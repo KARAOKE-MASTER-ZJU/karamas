@@ -1,12 +1,12 @@
 //! A 站视频页和当前分 P 的 HLS 点播源。
 use super::{
     DirectMedia,
-    live::{fetch, invalid},
+    http::{fetch, invalid},
 };
 use crate::{
     cast::{MediaFormat, Quality},
     media::{
-        live::LiveMedia,
+        hls::HlsProxy,
         session::{MediaSession, SessionMedia},
     },
 };
@@ -156,7 +156,7 @@ impl Video {
             ));
         }
         let source = self.resolve(client, session.quality).await?;
-        let media = LiveMedia::vod_hls(&source.url, &source.playlist, REFERER, source.quality)?;
+        let media = HlsProxy::vod(&source.url, &source.playlist, REFERER.into())?;
         session.cache_duration(source.duration_secs).await;
         session.set_resolved_quality(source.quality, MediaFormat::Hls);
         Ok(SessionMedia::VodHls(media))

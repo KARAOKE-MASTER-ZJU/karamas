@@ -1,7 +1,64 @@
 //! 根据 HTTP 响应识别本地播放源，URL 只用作资源地址。
 use super::live::{self, Resolved};
+use futures_util::StreamExt;
 use std::{io, time::Duration};
 use url::Url;
+
+pub(crate) fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+pub(crate) fn media_url(base: &Url, value: &str) -> io::Result<Url> {
+    let url = base.join(value).map_err(|_| invalid("直播媒体地址无效"))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(invalid("直播媒体地址必须使用 HTTP 或 HTTPS"));
+    }
+    Ok(url)
+}
+
+/// 限制页面、清单和单个分片的大小；错误信息不携带上游查询参数。
+pub(crate) async fn fetch(
+    client: &reqwest::Client,
+    url: &Url,
+    referer: &str,
+    limit: usize,
+) -> io::Result<(Url, bytes::Bytes)> {
+    let response = client
+        .get(url.clone())
+        .header("User-Agent", "Mozilla/5.0")
+        .header("Referer", referer)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|error| io::Error::other(error.without_url()))?;
+    if !response.status().is_success() {
+        return Err(io::Error::other(format!(
+            "读取媒体失败：HTTP {}",
+            response.status()
+        )));
+    }
+    let effective = response.url().clone();
+    Ok((effective, read_body(response, limit).await?))
+}
+
+pub(super) async fn read_body(
+    response: reqwest::Response,
+    limit: usize,
+) -> io::Result<bytes::Bytes> {
+    let mut stream = response.bytes_stream();
+    let mut data = bytes::BytesMut::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|error| io::Error::other(error.without_url()))?;
+        if data.len().saturating_add(chunk.len()) > limit {
+            return Err(invalid("媒体响应超过大小限制"));
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data.freeze())
+}
 
 pub(crate) enum Source {
     Native(Url),
@@ -11,8 +68,8 @@ pub(crate) enum Source {
 }
 
 pub(crate) async fn resolve(client: &reqwest::Client, value: &str) -> io::Result<Source> {
-    let url = Url::parse(value).map_err(|_| live::invalid("媒体地址无效"))?;
-    let url = live::media_url(&url, value)?;
+    let url = Url::parse(value).map_err(|_| invalid("媒体地址无效"))?;
+    let url = media_url(&url, value)?;
     let referer = format!("{}/", url.origin().ascii_serialization());
     let mut response = client
         .get(url.clone())
@@ -38,7 +95,7 @@ pub(crate) async fn resolve(client: &reqwest::Client, value: &str) -> io::Result
         .trim()
         .to_ascii_lowercase();
     if matches!(content_type.as_str(), "text/html" | "application/xhtml+xml") {
-        let body = live::read_body(response, 4 * 1024 * 1024).await?;
+        let body = read_body(response, 4 * 1024 * 1024).await?;
         return live::resolve_page(&effective, &body).map(Source::Live);
     }
     // 只读识别所需的数据头，直播和大文件都不等待完整下载。

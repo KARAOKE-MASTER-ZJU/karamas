@@ -65,7 +65,7 @@ pub enum SessionMedia {
     },
     Hls(crate::media::hls::Playlists),
     Live(crate::media::live::LiveMedia),
-    VodHls(crate::media::live::LiveMedia),
+    VodHls(crate::media::hls::HlsProxy),
     Seekable {
         mp4: Arc<VirtualMp4>,
         cache: Arc<SongCache>,

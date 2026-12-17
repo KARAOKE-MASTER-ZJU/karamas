@@ -1,28 +1,20 @@
-//! 直播与点播的 HLS 资源代理、直播 DASH 分片解密。
+//! 直播 HLS 代理和 DASH 分片解密。
 mod dash;
-mod hls;
 
 use crate::{
     cast::Quality,
+    media::hls::{HlsProxy, Resource},
     sources::live::{Resolved, Source},
 };
 use std::io;
-use url::Url;
-
-pub(crate) enum Resource {
-    Playlist(String),
-    File(std::sync::Arc<tempfile::NamedTempFile>),
-    Remote(Url),
-}
 
 pub struct LiveMedia {
     kind: Kind,
-    referer: String,
     quality: Quality,
 }
 
 enum Kind {
-    Hls(hls::Hls),
+    Hls(HlsProxy),
     Dash(Box<dash::Dash>),
 }
 
@@ -36,7 +28,7 @@ impl LiveMedia {
         let Resolved { source, referer } = resolved;
         let (kind, actual) = match source {
             Source::Hls(url) => (
-                Kind::Hls(hls::Hls::new(client, url, &referer).await?),
+                Kind::Hls(HlsProxy::live(client, url, referer).await?),
                 quality,
             ),
             Source::Dash { manifest, keys } => {
@@ -49,21 +41,7 @@ impl LiveMedia {
         };
         Ok(Self {
             kind,
-            referer,
             quality: actual,
-        })
-    }
-
-    pub(crate) fn vod_hls(
-        url: &Url,
-        playlist: &str,
-        referer: &str,
-        quality: Quality,
-    ) -> io::Result<Self> {
-        Ok(Self {
-            kind: Kind::Hls(hls::Hls::vod(url, playlist)?),
-            referer: referer.to_owned(),
-            quality,
         })
     }
 
@@ -75,17 +53,13 @@ impl LiveMedia {
         self.quality
     }
 
-    pub(crate) fn referer(&self) -> &str {
-        &self.referer
-    }
-
     pub(crate) async fn resource(
         &self,
         client: &reqwest::Client,
         name: &str,
     ) -> io::Result<Resource> {
         match &self.kind {
-            Kind::Hls(media) => media.resource(client, name, &self.referer).await,
+            Kind::Hls(media) => media.resource(client, name).await,
             Kind::Dash(media) => media.resource(client, name).await,
         }
     }

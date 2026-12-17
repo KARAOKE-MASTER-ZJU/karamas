@@ -4,7 +4,10 @@ use super::Resource;
 use crate::{
     cast::Quality,
     media::{hls::master_playlist, mp4::cenc},
-    sources::live::{Keys, fetch, invalid},
+    sources::{
+        http::{fetch, invalid},
+        live::Keys,
+    },
 };
 use manifest::{Manifest, Representation};
 use std::{

@@ -1,8 +1,13 @@
 //! 重写 HLS 中的相对地址，所有清单、分片和密钥都留在当前 token 会话下。
-use super::Resource;
-use crate::sources::live::{fetch, invalid, media_url};
+use crate::sources::http::{fetch, invalid, media_url};
 use std::{collections::VecDeque, io, sync::Mutex};
 use url::Url;
+
+pub(crate) enum Resource {
+    Playlist(String),
+    File(std::sync::Arc<tempfile::NamedTempFile>),
+    Remote { url: Url, referer: String },
+}
 
 struct Entry {
     id: u64,
@@ -22,19 +27,25 @@ enum Root {
     Vod(String),
 }
 
-pub(super) struct Hls {
+pub struct HlsProxy {
+    referer: String,
     root: Root,
     resources: Mutex<Resources>,
 }
 
-impl Hls {
-    pub async fn new(client: &reqwest::Client, root: Url, referer: &str) -> io::Result<Self> {
-        let (_, body) = fetch(client, &root, referer, 2 * 1024 * 1024).await?;
+impl HlsProxy {
+    pub(crate) async fn live(
+        client: &reqwest::Client,
+        root: Url,
+        referer: String,
+    ) -> io::Result<Self> {
+        let (_, body) = fetch(client, &root, &referer, 2 * 1024 * 1024).await?;
         if !body.starts_with(b"#EXTM3U") {
             return Err(invalid("直播源没有返回 HLS 清单"));
         }
         Ok(Self {
             root: Root::Live(root),
+            referer,
             resources: Mutex::new(Resources {
                 entries: VecDeque::new(),
                 next_id: 1,
@@ -43,7 +54,7 @@ impl Hls {
         })
     }
 
-    pub fn vod(url: &Url, playlist: &str) -> io::Result<Self> {
+    pub(crate) fn vod(url: &Url, playlist: &str, referer: String) -> io::Result<Self> {
         let mut resources = Resources {
             entries: VecDeque::new(),
             next_id: 1,
@@ -52,15 +63,15 @@ impl Hls {
         let playlist = rewrite(playlist, url, &mut resources)?;
         Ok(Self {
             root: Root::Vod(playlist),
+            referer,
             resources: Mutex::new(resources),
         })
     }
 
-    pub async fn resource(
+    pub(crate) async fn resource(
         &self,
         client: &reqwest::Client,
         name: &str,
-        referer: &str,
     ) -> io::Result<Resource> {
         let url = if name == "master.m3u8" {
             match &self.root {
@@ -80,12 +91,15 @@ impl Hls {
                 .find(|entry| entry.id == id)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HLS 资源已过期"))?;
             if !entry.playlist {
-                return Ok(Resource::Remote(entry.url.clone()));
+                return Ok(Resource::Remote {
+                    url: entry.url.clone(),
+                    referer: self.referer.clone(),
+                });
             }
             entry.url.clone()
         };
         // 相对 URI 以重定向后的清单地址为基准，避免 CDN 重定向后目录解析错误。
-        let (effective, body) = fetch(client, &url, referer, 2 * 1024 * 1024).await?;
+        let (effective, body) = fetch(client, &url, &self.referer, 2 * 1024 * 1024).await?;
         let text = std::str::from_utf8(&body).map_err(|_| invalid("HLS 清单不是 UTF-8"))?;
         if !text.trim_start_matches('\u{feff}').starts_with("#EXTM3U") {
             return Err(invalid("直播源没有返回 HLS 清单"));
@@ -212,7 +226,8 @@ mod tests {
         assert!(paths.iter().all(|path| Url::parse(path).is_err()));
         assert_eq!(rewrite(text, &base, &mut resources).unwrap(), output);
         assert_eq!(resources.entries.len(), 4);
-        let hls = Hls {
+        let hls = HlsProxy {
+            referer: String::new(),
             root: Root::Live(base),
             resources: Mutex::new(resources),
         };
@@ -222,7 +237,7 @@ mod tests {
             "https://cdn.example/live/channel/init.mp4?sig=init",
             "https://cdn.example/live/channel/part.ts?sig=segment",
         ]) {
-            let Resource::Remote(url) = hls.resource(&client, path, "").await.unwrap() else {
+            let Resource::Remote { url, .. } = hls.resource(&client, path).await.unwrap() else {
                 panic!("未返回上游资源地址");
             };
             assert_eq!(url.as_str(), expected);

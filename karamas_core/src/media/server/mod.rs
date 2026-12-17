@@ -1,8 +1,8 @@
 //! 媒体代理的运行生命周期和 HTTP 路由。
 mod hls;
 mod lifecycle;
-mod live;
 mod routes;
+mod stream;
 
 pub(crate) use lifecycle::{DiagnosticServer, start_diagnostic};
 pub(crate) use lifecycle::{start, stop};

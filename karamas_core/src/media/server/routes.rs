@@ -64,9 +64,25 @@ pub async fn proxy_handler(
             .and_then(|path| path.split_once('/'))
             .map_or("", |(_, name)| name);
         match media.as_ref() {
-            SessionMedia::Live(stream) | SessionMedia::VodHls(stream) => {
-                return super::live::serve(&req, client.get_ref(), session.clone(), stream, name)
-                    .await;
+            SessionMedia::Live(stream) => {
+                return super::stream::serve(
+                    &req,
+                    &client,
+                    session,
+                    name,
+                    stream.resource(&client, name),
+                )
+                .await;
+            }
+            SessionMedia::VodHls(proxy) => {
+                return super::stream::serve(
+                    &req,
+                    &client,
+                    session,
+                    name,
+                    proxy.resource(&client, name),
+                )
+                .await;
             }
             SessionMedia::Hls(playlists) => {
                 if let Some(source) = playlists.proxy_source(name) {

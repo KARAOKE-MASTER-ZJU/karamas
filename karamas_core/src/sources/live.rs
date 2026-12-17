@@ -1,6 +1,6 @@
 //! 从页面播放配置解析直播源。
+use super::http::{invalid, media_url, read_body};
 use crate::cast::Quality;
-use futures_util::StreamExt;
 use serde_json::Value;
 use std::{io, time::Duration};
 use url::Url;
@@ -18,62 +18,6 @@ pub(crate) enum Source {
 pub(crate) struct Resolved {
     pub source: Source,
     pub referer: String,
-}
-
-pub(crate) fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-pub(crate) fn media_url(base: &Url, value: &str) -> io::Result<Url> {
-    let url = base.join(value).map_err(|_| invalid("直播媒体地址无效"))?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err(invalid("直播媒体地址必须使用 HTTP 或 HTTPS"));
-    }
-    Ok(url)
-}
-
-/// 限制页面、清单和单个分片的大小；错误信息不携带上游查询参数。
-pub(crate) async fn fetch(
-    client: &reqwest::Client,
-    url: &Url,
-    referer: &str,
-    limit: usize,
-) -> io::Result<(Url, bytes::Bytes)> {
-    let response = client
-        .get(url.clone())
-        .header("User-Agent", "Mozilla/5.0")
-        .header("Referer", referer)
-        .timeout(Duration::from_secs(20))
-        .send()
-        .await
-        .map_err(|error| io::Error::other(error.without_url()))?;
-    if !response.status().is_success() {
-        return Err(io::Error::other(format!(
-            "读取媒体失败：HTTP {}",
-            response.status()
-        )));
-    }
-    let effective = response.url().clone();
-    Ok((effective, read_body(response, limit).await?))
-}
-
-pub(super) async fn read_body(
-    response: reqwest::Response,
-    limit: usize,
-) -> io::Result<bytes::Bytes> {
-    let mut stream = response.bytes_stream();
-    let mut data = bytes::BytesMut::new();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|error| io::Error::other(error.without_url()))?;
-        if data.len().saturating_add(chunk.len()) > limit {
-            return Err(invalid("媒体响应超过大小限制"));
-        }
-        data.extend_from_slice(&chunk);
-    }
-    Ok(data.freeze())
 }
 
 /// 明确标明格式的媒体直链不探测网页；其余 HTTP 地址按响应类型判断。

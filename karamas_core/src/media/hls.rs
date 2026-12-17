@@ -1,5 +1,8 @@
-//! 将有 sidx 索引的 DASH 轨道描述为 HLS 清单，支持直连或通过会话代理下载。
+//! HLS 上游清单、资源代理与 DASH 分轨清单生成。
+mod proxy;
 use futures_util::StreamExt;
+pub use proxy::HlsProxy;
+pub(crate) use proxy::Resource;
 use std::{fmt::Write, io, ops::Range, sync::Arc, time::Duration};
 
 mod delay;
