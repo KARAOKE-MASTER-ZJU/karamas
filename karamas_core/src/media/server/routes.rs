@@ -6,6 +6,15 @@ use actix_web::{HttpRequest, HttpResponse, route, web};
 use futures_util::StreamExt;
 use log::{debug, info};
 
+/// 请求路径来自外部，写日志前去掉控制字符并截断。
+fn log_field(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect()
+}
+
 /// 处理媒体代理请求，提供会话媒体或转发上游响应。
 #[route("/{url:.*}", method = "GET", method = "HEAD", method = "OPTIONS")]
 pub async fn proxy_handler(
@@ -15,9 +24,16 @@ pub async fn proxy_handler(
     shared_state: web::Data<SharedState>,
 ) -> Result<HttpResponse, actix_web::Error> {
     // 只使用 TCP 对端地址，转发请求头不能作为设备身份。
+    let peer = req.peer_addr().map(|peer| peer.ip());
     if crate::cast::dlna::settings::get_proxy_device_only()
-        && req.peer_addr().map(|peer| peer.ip()) != Some(shared_state.proxy_device_ip)
+        && peer != Some(shared_state.proxy_device_ip)
     {
+        // 令牌匹配说明对方拿着本次投屏发出的地址，只记资源部分，不记令牌。
+        let target = match shared_state.media_sessions.resource_path(&path.0) {
+            Some(resource) => format!("地址令牌=匹配，资源={}", log_field(resource)),
+            None => format!("地址令牌=不匹配，路径={}", log_field(&path.0)),
+        };
+        log::warn!(target: "DLNA1080", "拒绝非连接设备访问媒体代理：来源={}，连接设备={}，方法={}，{}", peer.map_or_else(|| "<未知>".to_owned(), |ip| ip.to_string()), shared_state.proxy_device_ip, req.method(), target);
         return Ok(HttpResponse::Forbidden().finish());
     }
     let (path,) = path.into_inner();
