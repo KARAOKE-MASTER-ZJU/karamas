@@ -145,6 +145,8 @@ fn spawn_with_binding(
         proxy_device_ip,
         duration_cache: cache.clone(),
         media_sessions,
+        forward: target_device_ip
+            .and_then(|_| super::forward::ForwardPeer::for_device(proxy_device_ip)),
     });
     let lan_target = target_device_ip.map(|_| proxy_device_ip);
     let primary_addr = if diagnostic {

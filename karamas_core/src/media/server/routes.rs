@@ -5,6 +5,7 @@ use crate::sources::bilibili::{BilibiliMedia, get_bilibili_media_with_format};
 use actix_web::{HttpRequest, HttpResponse, route, web};
 use futures_util::StreamExt;
 use log::{debug, info};
+use std::net::IpAddr;
 
 /// 请求路径来自外部，写日志前去掉控制字符并截断。
 fn log_field(value: &str) -> String {
@@ -13,6 +14,16 @@ fn log_field(value: &str) -> String {
         .filter(|c| !c.is_control())
         .take(200)
         .collect()
+}
+
+/// 连接设备在本机时，带着本次连接令牌来取流的同网段设备也可放行。
+fn admits_forwarded(state: &SharedState, peer: Option<IpAddr>, path: &str) -> bool {
+    match (&state.forward, peer) {
+        (Some(forward), Some(peer)) => {
+            state.media_sessions.resource_path(path).is_some() && forward.admits(peer)
+        }
+        _ => false,
+    }
 }
 
 /// 处理媒体代理请求，提供会话媒体或转发上游响应。
@@ -27,6 +38,7 @@ pub async fn proxy_handler(
     let peer = req.peer_addr().map(|peer| peer.ip());
     if crate::cast::dlna::settings::get_proxy_device_only()
         && peer != Some(shared_state.proxy_device_ip)
+        && !admits_forwarded(&shared_state, peer, &path.0)
     {
         // 令牌匹配说明对方拿着本次投屏发出的地址，只记资源部分，不记令牌。
         let target = match shared_state.media_sessions.resource_path(&path.0) {
@@ -451,6 +463,7 @@ mod tests {
             proxy_device_ip: "192.0.2.10".parse().unwrap(),
             duration_cache: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             media_sessions: Arc::new(MediaSessions::default()),
+            forward: None,
         });
         let app = test::init_service(
             App::new()
@@ -513,6 +526,7 @@ mod tests {
             proxy_device_ip: "192.0.2.10".parse().unwrap(),
             duration_cache: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             media_sessions: Arc::new(MediaSessions::default()),
+            forward: None,
         });
         let app = test::init_service(
             App::new()
@@ -535,6 +549,53 @@ mod tests {
         }
     }
 
+    // 连接设备在本机（乐播等转发端）时，只放行同网段第一个带正确令牌来取流的设备；
+    // 令牌不对的来源不能抢先占位，网段外和后来的设备仍被拒绝。
+    #[actix_web::test]
+    async fn local_forwarder_admits_only_first_tokened_peer_on_its_network() {
+        use crate::{
+            SharedState, media::server::forward::ForwardPeer, media::session::MediaSessions,
+        };
+        use actix_web::{http::StatusCode, test};
+        use std::sync::Arc;
+
+        let state = web::Data::new(SharedState {
+            proxy_device_ip: "192.0.2.10".parse().unwrap(),
+            duration_cache: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+            media_sessions: Arc::new(MediaSessions::default()),
+            forward: Some(ForwardPeer::new("192.0.2.10".parse().unwrap(), 24)),
+        });
+        let app = test::init_service(
+            App::new()
+                .app_data(state.clone())
+                .app_data(web::Data::new(Client::new()))
+                .service(proxy_handler),
+        )
+        .await;
+        let good = format!("/{}", state.media_sessions.proxy_path("__ktv_media/1.mp4"));
+        for (path, peer, status) in [
+            (
+                "/wrong-token/__ktv_media/1.mp4",
+                "192.0.2.30:1",
+                StatusCode::FORBIDDEN,
+            ),
+            (good.as_str(), "198.51.100.7:1", StatusCode::FORBIDDEN),
+            (good.as_str(), "192.0.2.20:1", StatusCode::GONE),
+            (good.as_str(), "192.0.2.20:2", StatusCode::GONE),
+            (good.as_str(), "192.0.2.30:1", StatusCode::FORBIDDEN),
+            (good.as_str(), "192.0.2.10:1", StatusCode::GONE),
+        ] {
+            let request = test::TestRequest::with_uri(path)
+                .peer_addr(peer.parse().unwrap())
+                .to_request();
+            assert_eq!(
+                test::call_service(&app, request).await.status(),
+                status,
+                "{peer}"
+            );
+        }
+    }
+
     #[actix_web::test]
     async fn obsolete_session_head_returns_gone_without_upstream_access() {
         use crate::{SharedState, cast::Quality, media::session::MediaSessions};
@@ -554,6 +615,7 @@ mod tests {
             proxy_device_ip: "127.0.0.1".parse().unwrap(),
             duration_cache: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             media_sessions: sessions.clone(),
+            forward: None,
         });
         let app = actix_web::test::init_service(
             App::new()
