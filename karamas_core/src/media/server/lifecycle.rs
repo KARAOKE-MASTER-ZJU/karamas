@@ -8,6 +8,9 @@ use std::{
 };
 use tokio::sync::{Mutex, Notify};
 
+/// 反向代理的默认端口；避开 8080 这类常被其他服务占用的端口，被占用时由内核分配。
+const PROXY_PORT: u16 = 5726;
+
 static MEDIA_SERVER_SHUTDOWN: RwLock<Option<Arc<Notify>>> = RwLock::new(None);
 
 type ServerState = (
@@ -152,11 +155,11 @@ fn spawn_with_binding(
     let primary_addr = if diagnostic {
         SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)
     } else if target_device_ip.is_some() {
-        SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 8080)
+        SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, PROXY_PORT)
     } else {
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)
     };
-    // 优先使用已验证的 8080，被占用时回退到内核分配
+    // 优先使用默认端口，被占用时回退到内核分配
     let (listener, port) = match bind_listener(primary_addr, lan_target) {
         Ok(l) => {
             info!("媒体服务器监听地址: {}", l.local_addr()?);
@@ -165,7 +168,7 @@ fn spawn_with_binding(
         }
         Err(error) if target_device_ip.is_none() => return Err(error.into()),
         Err(_) => {
-            warn!("端口 8080 被占用（可能被 Kodi WebUI 等服务使用），由内核分配可用端口");
+            warn!("端口 {} 被占用，由内核分配可用端口", PROXY_PORT);
             let l = bind_listener(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0), lan_target)?;
             let p = l.local_addr()?.port();
             warn!("媒体服务器改用端口 {}", p);
