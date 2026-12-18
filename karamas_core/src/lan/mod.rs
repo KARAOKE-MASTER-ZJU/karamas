@@ -8,8 +8,8 @@ mod host_networks;
 pub(crate) mod http;
 
 pub(crate) use connector::LanConnector;
-pub(crate) use host_networks::host_networks;
-pub use host_networks::{HostNetwork, HostNetworkKind, set_host_networks};
+pub use host_networks::{HostNetwork, HostNetworkKind, set_host_networks, set_hotspot_interfaces};
+pub(crate) use host_networks::{host_networks, hotspot_interfaces};
 
 use serde::Deserialize;
 use socket2::SockRef;

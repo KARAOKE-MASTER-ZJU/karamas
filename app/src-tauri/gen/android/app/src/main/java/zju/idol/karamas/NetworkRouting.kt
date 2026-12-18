@@ -6,6 +6,10 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.TetheringInterface
+import android.net.TetheringManager
+import android.os.Build
+import androidx.annotation.RequiresApi
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,7 +19,7 @@ import org.json.JSONObject
  * 发往投屏设备的连接据此走设备所在的局域网。另外报告本机各网络的类型，
  * 设备列表据此标出本机地址在哪种网络上。
  */
-internal class NetworkRouting private constructor(context: Context) {
+internal class NetworkRouting private constructor(private val context: Context) {
     data class State(val enabled: Boolean, val active: Boolean)
 
     private val manager = context.getSystemService(ConnectivityManager::class.java)
@@ -35,6 +39,11 @@ internal class NetworkRouting private constructor(context: Context) {
     private var hostCallback: ConnectivityManager.NetworkCallback? = null
 
     private external fun updateHostNetworks(networks: String)
+
+    // 类型写成 Any，旧系统上不加载 TetheringManager 相关的类。
+    private var tetheringCallback: Any? = null
+
+    private external fun updateHotspotInterfaces(interfaces: String)
 
     @Synchronized
     fun start(owner: Any) {
@@ -79,6 +88,7 @@ internal class NetworkRouting private constructor(context: Context) {
             Log.w(TAG, "无法监听局域网变化", error)
         }
         watchHostNetworks()
+        if (Build.VERSION.SDK_INT >= 36) watchHotspot()
         if (enabled()) requestCellular()
     }
 
@@ -95,6 +105,7 @@ internal class NetworkRouting private constructor(context: Context) {
         hostCallback = null
         hostNetworks.clear()
         reportHostNetworks()
+        if (Build.VERSION.SDK_INT >= 36) stopWatchingHotspot()
     }
 
     @Synchronized
@@ -212,6 +223,48 @@ internal class NetworkRouting private constructor(context: Context) {
             hostCallback = callback
         } catch (error: RuntimeException) {
             Log.w(TAG, "无法监听本机网络类型", error)
+        }
+    }
+
+    /** 手机自己开的 Wi-Fi 热点不在网络列表里，Android 16 起系统会报告正在共享的网卡。 */
+    @RequiresApi(36)
+    private fun watchHotspot() {
+        val manager = context.getSystemService(TetheringManager::class.java) ?: return
+        val callback = object : TetheringManager.TetheringEventCallback {
+            override fun onTetheredInterfacesChanged(interfaces: Set<TetheringInterface>) {
+                synchronized(this@NetworkRouting) {
+                    if (tetheringCallback !== this) return
+                    val names = JSONArray()
+                    interfaces
+                        .filter { it.type == TetheringManager.TETHERING_WIFI }
+                        .forEach { names.put(it.`interface`) }
+                    reportHotspot(names)
+                }
+            }
+        }
+        try {
+            manager.registerTetheringEventCallback(context.mainExecutor, callback)
+            tetheringCallback = callback
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "无法监听 Wi-Fi 热点", error)
+        }
+    }
+
+    @RequiresApi(36)
+    private fun stopWatchingHotspot() {
+        val callback = tetheringCallback as? TetheringManager.TetheringEventCallback ?: return
+        tetheringCallback = null
+        context.getSystemService(TetheringManager::class.java)?.let { manager ->
+            runCatching { manager.unregisterTetheringEventCallback(callback) }
+        }
+        reportHotspot(JSONArray())
+    }
+
+    private fun reportHotspot(names: JSONArray) {
+        try {
+            updateHotspotInterfaces(names.toString())
+        } catch (error: Throwable) {
+            Log.w(TAG, "无法更新 Wi-Fi 热点网卡", error)
         }
     }
 

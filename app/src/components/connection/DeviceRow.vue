@@ -24,6 +24,7 @@ const statusLabels = {
 const networkLabels: Record<HostNetworkKind, string> = {
   wifi: "WLAN",
   ethernet: "有线",
+  hotspot: "热点",
   cellular: "移动数据",
   vpn: "VPN",
 };

@@ -29,17 +29,22 @@ pub struct HostAddresses {
 impl HostAddresses {
     /// 枚举本机网卡地址；失败时视为没有本机地址，只影响标记，不影响搜索。
     pub fn load() -> Self {
-        let addresses = match getifaddrs::getifaddrs() {
+        let interfaces: Vec<(String, IpAddr)> = match getifaddrs::getifaddrs() {
             Ok(interfaces) => interfaces
                 .into_iter()
-                .filter_map(|interface| interface.address.ip_addr())
+                .filter_map(|interface| Some((interface.name, interface.address.ip_addr()?)))
                 .collect(),
             Err(error) => {
                 log::warn!(target: "DLNA_DISCOVERY", "枚举网卡失败，无法识别本机设备：错误={}", error);
                 Vec::new()
             }
         };
-        Self::new(addresses, crate::lan::host_networks())
+        let mut networks = crate::lan::host_networks();
+        networks.extend(hotspot_networks(
+            &interfaces,
+            &crate::lan::hotspot_interfaces(),
+        ));
+        Self::new(interfaces.into_iter().map(|(_, address)| address), networks)
     }
 
     fn new(
@@ -95,13 +100,26 @@ impl HostAddresses {
     }
 }
 
-/// 电视能连上来的局域网优先，移动数据和 VPN 上的地址电视多半够不着。
+/// 系统报告的热点网卡上的地址。只按系统给的网卡名对应，不按名字猜。
+fn hotspot_networks(
+    interfaces: &[(String, IpAddr)],
+    names: &[String],
+) -> Vec<(IpAddr, HostNetworkKind)> {
+    interfaces
+        .iter()
+        .filter(|(name, _)| names.contains(name))
+        .map(|(_, address)| (address.to_canonical(), HostNetworkKind::Hotspot))
+        .collect()
+}
+
+/// 电视能连上来的局域网优先，WLAN 在热点之前；移动数据和 VPN 上的地址电视多半够不着。
 fn rank(network: Option<HostNetworkKind>) -> u8 {
     match network {
         Some(HostNetworkKind::Wifi | HostNetworkKind::Ethernet) => 0,
-        None => 1,
-        Some(HostNetworkKind::Cellular) => 2,
-        Some(HostNetworkKind::Vpn) => 3,
+        Some(HostNetworkKind::Hotspot) => 1,
+        None => 2,
+        Some(HostNetworkKind::Cellular) => 3,
+        Some(HostNetworkKind::Vpn) => 4,
     }
 }
 
@@ -152,9 +170,11 @@ mod tests {
                 "10.252.176.209",
                 "172.19.0.1",
                 "192.168.2.5",
+                "192.168.43.1",
             ]
             .map(address),
             vec![
+                (address("192.168.43.1"), HostNetworkKind::Hotspot),
                 (address("192.168.1.34"), HostNetworkKind::Wifi),
                 (address("192.168.2.5"), HostNetworkKind::Ethernet),
                 (address("10.252.176.209"), HostNetworkKind::Cellular),
@@ -169,13 +189,18 @@ mod tests {
                 Some(HostNetworkKind::Ethernet),
                 0,
             ),
-            ("http://10.135.149.198:38521/", None, 1),
+            (
+                "http://192.168.43.1:38521/",
+                Some(HostNetworkKind::Hotspot),
+                1,
+            ),
+            ("http://10.135.149.198:38521/", None, 2),
             (
                 "http://10.252.176.209:38521/",
                 Some(HostNetworkKind::Cellular),
-                2,
+                3,
             ),
-            ("http://172.19.0.1:38521/", Some(HostNetworkKind::Vpn), 3),
+            ("http://172.19.0.1:38521/", Some(HostNetworkKind::Vpn), 4),
         ];
         for (location, network, rank) in cases {
             let placement = hosts.place(location, udn);
@@ -185,5 +210,22 @@ mod tests {
             assert_eq!(hosts.place(location, None).group, None, "{location}");
         }
         assert_eq!(hosts.place("http://192.168.1.80:49152/", udn).group, None);
+    }
+
+    // 热点类型只给系统报告的共享网卡上的地址，其他网卡即使名字像热点也不标。
+    #[test]
+    fn hotspot_type_follows_reported_interface_names() {
+        let address = |ip: &str| ip.parse::<IpAddr>().unwrap();
+        let interfaces = [
+            ("ap0", "10.135.149.198"),
+            ("wlan1", "192.168.43.1"),
+            ("ccmni4", "10.252.176.209"),
+        ]
+        .map(|(name, ip)| (name.to_owned(), address(ip)));
+        assert_eq!(
+            hotspot_networks(&interfaces, &["ap0".to_owned()]),
+            [(address("10.135.149.198"), HostNetworkKind::Hotspot)]
+        );
+        assert!(hotspot_networks(&interfaces, &[]).is_empty());
     }
 }

@@ -66,3 +66,24 @@ pub fn update_host_networks<'caller>(
         })
         .resolve::<ThrowRuntimeExAndDefault>();
 }
+
+/// `NetworkRouting.kt` 在 Android 16 起报告正在共享的 Wi-Fi 热点网卡名。
+#[jni_mangle("zju.idol.karamas.NetworkRouting")]
+pub fn update_hotspot_interfaces<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _routing: JObject<'caller>,
+    interfaces: JString<'caller>,
+) {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<()> {
+            let interfaces = interfaces.try_to_string(env)?;
+            match serde_json::from_str::<Vec<String>>(&interfaces) {
+                Ok(names) => karamas_core::set_hotspot_interfaces(&names),
+                Err(error) => {
+                    log::warn!(target: "ANDROID_NETWORK", "无法解析热点网卡：{error}，内容={interfaces}")
+                }
+            }
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>();
+}

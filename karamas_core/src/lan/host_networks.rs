@@ -3,12 +3,13 @@ use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 use std::sync::{PoisonError, RwLock};
 
-/// 系统明确给出的网络类型。手机自己开的热点系统不报，没有类型。
+/// 系统明确给出的网络类型。手机自己开的 Wi-Fi 热点只有系统报告了共享网卡时才有类型。
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum HostNetworkKind {
     Wifi,
     Ethernet,
+    Hotspot,
     Cellular,
     Vpn,
 }
@@ -21,6 +22,26 @@ pub struct HostNetwork {
 }
 
 static HOST_NETWORKS: RwLock<Vec<(IpAddr, HostNetworkKind)>> = RwLock::new(Vec::new());
+static HOTSPOT_INTERFACES: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+/// 更新系统报告的 Wi-Fi 热点网卡名。地址在读取时按网卡名查，热点刚开启时可能还没分配。
+pub fn set_hotspot_interfaces(names: &[String]) {
+    let mut current = HOTSPOT_INTERFACES
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    if *current != names {
+        log::info!(target: "LAN", "Wi-Fi 热点网卡：{}", names.join("，"));
+        *current = names.to_vec();
+    }
+}
+
+/// 当前报告的 Wi-Fi 热点网卡名。
+pub(crate) fn hotspot_interfaces() -> Vec<String> {
+    HOTSPOT_INTERFACES
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
 
 /// 更新本机网络类型。宿主在网络连接、断开、类型或地址变化时调用。
 pub fn set_host_networks(networks: &[HostNetwork]) {
