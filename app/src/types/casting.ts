@@ -19,6 +19,8 @@ export interface DlnaDevice {
   hostGroup: string | null;
   // 组内推荐顺序，小的优先。
   hostRank: number;
+  // 搜索时从本机哪种网络收到它的回应；手动输入、公告发现或系统没给类型时为 null。
+  viaNetwork: HostNetworkKind | null;
 }
 export type HostNetworkKind =
   "wifi" | "ethernet" | "hotspot" | "cellular" | "vpn";

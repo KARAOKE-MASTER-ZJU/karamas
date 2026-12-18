@@ -121,6 +121,8 @@ pub struct DlnaDevice {
     pub friendly_name: String,
     pub location: String,
     pub services: Vec<URN>,
+    /// 搜索时收到它回应的本机地址；手动输入、公告发现或直接连接时为 None。
+    pub via: Option<std::net::IpAddr>,
 }
 
 impl DlnaDevice {

@@ -105,6 +105,7 @@ pub async fn connect_dlna_device(
         location: loc_str.clone(),
         device: device_obj,
         services: vec![],
+        via: None,
     };
 
     let target_url = url::Url::parse(&loc_str)?;

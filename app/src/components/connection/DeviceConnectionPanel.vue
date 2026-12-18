@@ -79,6 +79,19 @@ const rows = computed(() => {
     ];
   });
 });
+// 结果来自两种及以上网络时，才标出非本机设备是从哪种网络发现的。
+const showViaNetwork = computed(
+  () =>
+    new Set(
+      devices.value.flatMap((device) => {
+        if (device.kind !== "dlna") return [];
+        const network = device.onThisHost
+          ? device.hostNetwork
+          : device.viaNetwork;
+        return network ? [network] : [];
+      }),
+    ).size >= 2,
+);
 const isSearching = computed(() => searching[discoveryMode.value]);
 const searchLabel = computed(() =>
   isSearching.value
@@ -221,6 +234,7 @@ async function selectDevice(device: CastDevice) {
         :device="row.device"
         :alternatives="row.alternatives"
         :recommended="row.recommended"
+        :show-via-network="showViaNetwork"
         :status="deviceStatus(row.device)"
         :disabled="casting.busy || resolvingDevice"
         @select="selectDevice"

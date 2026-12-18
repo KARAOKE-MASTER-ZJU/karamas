@@ -88,7 +88,12 @@ impl HostAddresses {
     }
 
     fn network(&self, location: &str) -> Option<HostNetworkKind> {
-        let (address, _) = location_address(location)?;
+        self.network_of(location_address(location)?.0)
+    }
+
+    /// 本机地址所在网络的类型，例如搜索时收到设备回应的那张网卡；系统没给类型时为 None。
+    pub fn network_of(&self, address: IpAddr) -> Option<HostNetworkKind> {
+        let address = address.to_canonical();
         self.networks
             .iter()
             .find(|(network_address, _)| *network_address == address)
@@ -210,6 +215,17 @@ mod tests {
             assert_eq!(hosts.place(location, None).group, None, "{location}");
         }
         assert_eq!(hosts.place("http://192.168.1.80:49152/", udn).group, None);
+        // 别的机器上的设备按收到回应的本机网卡查类型，不按设备地址的网段推算。
+        assert_eq!(
+            hosts.network_of(address("192.168.43.1")),
+            Some(HostNetworkKind::Hotspot)
+        );
+        assert_eq!(
+            hosts.network_of(address("10.252.176.209")),
+            Some(HostNetworkKind::Cellular)
+        );
+        assert_eq!(hosts.network_of(address("10.135.149.198")), None);
+        assert_eq!(hosts.network_of(address("10.252.1.1")), None);
     }
 
     // 热点类型只给系统报告的共享网卡上的地址，其他网卡即使名字像热点也不标。

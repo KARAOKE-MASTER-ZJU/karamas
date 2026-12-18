@@ -21,6 +21,8 @@ pub struct DlnaDeviceInfo {
     pub host_group: Option<String>,
     /// 组内推荐顺序，小的优先。
     pub host_rank: u8,
+    /// 搜索时从本机哪种网络收到它的回应；手动输入、公告发现或系统没给类型时为 null。
+    pub via_network: Option<karamas_core::HostNetworkKind>,
 }
 
 impl DlnaDeviceInfo {
@@ -34,6 +36,7 @@ impl DlnaDeviceInfo {
             host_network: placement.network,
             host_group: placement.group,
             host_rank: placement.rank,
+            via_network: device.via.and_then(|address| hosts.network_of(address)),
         }
     }
 }

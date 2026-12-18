@@ -123,7 +123,7 @@ async fn counts_received_datagrams_duplicates_and_rejected_responses() {
         Ipv4Addr::LOCALHOST,
         destination,
         Duration::from_millis(200),
-        &|_| {},
+        &|_, _| {},
     )
     .await
     .unwrap();
@@ -166,8 +166,8 @@ async fn target_comparison_finds_device_that_only_answers_ssdp_all_and_deduplica
         }
     });
     let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let on_location = |location: &str| {
-        sender.send(location.to_owned()).unwrap();
+    let on_location = |location: &str, via: Option<Ipv4Addr>| {
+        sender.send((location.to_owned(), via)).unwrap();
     };
     let interfaces = [DiscoveryInterface {
         name: "fixture".into(),
@@ -184,7 +184,11 @@ async fn target_comparison_finds_device_that_only_answers_ssdp_all_and_deduplica
     tokio::select! {
         biased;
         _ = &mut discovery => panic!("探测结束前没有通知设备地址"),
-        location = receiver.recv() => assert_eq!(location.as_deref(), Some("http://127.0.0.1/description.xml")),
+        // 带上发出搜索的本机地址，设备列表据此标出是从哪种网络扫到的。
+        location = receiver.recv() => assert_eq!(
+            location,
+            Some(("http://127.0.0.1/description.xml".to_owned(), Some(Ipv4Addr::LOCALHOST)))
+        ),
     }
     let locations = discovery.await.unwrap();
     assert!(receiver.try_recv().is_err(), "收到重复通知");
@@ -200,7 +204,7 @@ async fn silent_endpoint_completes_with_zero_received_datagrams() {
         Ipv4Addr::LOCALHOST,
         server.local_addr().unwrap(),
         Duration::from_millis(50),
-        &|_| {},
+        &|_, _| {},
     )
     .await
     .unwrap();
@@ -246,7 +250,7 @@ async fn parallel_interfaces_notify_once_even_when_another_interface_fails() {
         }
     });
     let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let on_location = |location: &str| {
+    let on_location = |location: &str, _: Option<Ipv4Addr>| {
         sender.send(location.to_owned()).unwrap();
     };
     let discovery = search_interfaces(

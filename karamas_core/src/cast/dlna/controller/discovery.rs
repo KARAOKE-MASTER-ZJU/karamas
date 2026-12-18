@@ -4,6 +4,7 @@ use futures::{future::join_all, stream::StreamExt};
 use rupnp::{Device, http::Uri, ssdp::URN};
 use std::{
     collections::HashSet,
+    net::{IpAddr, Ipv4Addr},
     time::{Duration, Instant},
 };
 use tokio::time::timeout;
@@ -27,12 +28,12 @@ pub(super) fn discovery_endpoint(raw: &str) -> String {
 
 // 各网卡的 SSDP 响应共用去重集合，描述请求不等待探测窗口结束。
 fn resolve_discovery_locations(
-    locations: impl futures::Stream<Item = String>,
-) -> impl futures::Stream<Item = Result<Device, rupnp::Error>> {
+    locations: impl futures::Stream<Item = (String, Option<Ipv4Addr>)>,
+) -> impl futures::Stream<Item = (Result<Device, rupnp::Error>, Option<Ipv4Addr>)> {
     let mut seen = HashSet::new();
     locations
-        .filter(move |location| futures::future::ready(seen.insert(location.clone())))
-        .map(|location| async move {
+        .filter(move |(location, _)| futures::future::ready(seen.insert(location.clone())))
+        .map(|(location, via)| async move {
             let endpoint = discovery_endpoint(&location);
             let started = Instant::now();
             log::info!(target: "DLNA_DISCOVERY", "获取发现的设备描述：地址={}", endpoint);
@@ -45,12 +46,12 @@ fn resolve_discovery_locations(
                 Ok(_) => log::info!(target: "DLNA_DISCOVERY", "设备描述解析成功：地址={}，耗时={}ms", endpoint, started.elapsed().as_millis()),
                 Err(error) => log::error!(target: "DLNA_DISCOVERY", "设备描述获取失败：地址={}，耗时={}ms，错误={}", endpoint, started.elapsed().as_millis(), error),
             }
-            result
+            (result, via)
         }).buffer_unordered(8)
 }
 
 async fn collect_discovery_results(
-    stream: impl futures::Stream<Item = Result<Device, rupnp::Error>>,
+    stream: impl futures::Stream<Item = (Result<Device, rupnp::Error>, Option<Ipv4Addr>)>,
     started: Instant,
     mut on_device: impl FnMut(&DlnaDevice),
 ) -> Vec<DlnaDevice> {
@@ -58,7 +59,7 @@ async fn collect_discovery_results(
     let mut devices = Vec::new();
     let mut seen_locations = HashSet::new();
     let (mut events, mut duplicates, mut filtered, mut errors) = (0, 0, 0, 0);
-    while let Some(result) = stream.next().await {
+    while let Some((result, via)) = stream.next().await {
         events += 1;
         match result {
             Ok(device) => {
@@ -85,6 +86,7 @@ async fn collect_discovery_results(
                     friendly_name,
                     location,
                     services,
+                    via: via.map(IpAddr::V4),
                 };
                 on_device(&device);
                 devices.push(device);
@@ -118,8 +120,8 @@ impl DlnaController {
         let started = Instant::now();
         log::info!(target: "DLNA_DISCOVERY", "自动搜索开始：并行进行主动探测和 SSDP 公告监听，描述超时=3s，并发=8");
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-        let discovery = ssdp_discovery::discover_locations(move |location| {
-            let _ = sender.send(location.to_owned());
+        let discovery = ssdp_discovery::discover_locations(move |location, via| {
+            let _ = sender.send((location.to_owned(), via));
         });
         let locations = tokio_stream::wrappers::UnboundedReceiverStream::new(receiver);
         let collection =
@@ -164,6 +166,7 @@ impl DlnaController {
                     .iter()
                     .map(|s| s.service_type().clone())
                     .collect(),
+                via: None,
             })
             .collect();
         Ok(dlna_devices)
@@ -207,6 +210,7 @@ impl DlnaController {
             friendly_name,
             location,
             services,
+            via: None,
         })
     }
 

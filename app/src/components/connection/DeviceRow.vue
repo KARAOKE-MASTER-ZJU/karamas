@@ -1,6 +1,17 @@
 <script setup lang="ts">
 import { computed, ref, useId } from "vue";
-import { Cast, ChevronDown, Tv, Monitor, RotateCw } from "@lucide/vue";
+import {
+  Cast,
+  ChevronDown,
+  EthernetPort,
+  Monitor,
+  Radio,
+  RotateCw,
+  Shield,
+  Signal,
+  Tv,
+  Wifi,
+} from "@lucide/vue";
 import type { CastDevice, HostNetworkKind } from "@/types/casting";
 
 const props = defineProps<{
@@ -8,6 +19,7 @@ const props = defineProps<{
   // 本机上同一程序的其他地址，按推荐顺序排列。
   alternatives: CastDevice[];
   recommended: CastDevice;
+  showViaNetwork: boolean;
   status: "waiting" | "connecting" | "connected" | "disconnected" | null;
   disabled: boolean;
 }>();
@@ -28,6 +40,20 @@ const networkLabels: Record<HostNetworkKind, string> = {
   cellular: "移动数据",
   vpn: "VPN",
 };
+const networkIcons = {
+  wifi: Wifi,
+  ethernet: EthernetPort,
+  hotspot: Radio,
+  cellular: Signal,
+  vpn: Shield,
+};
+// 非本机设备是经由本机哪种网络发现的，和本机条目的“本机 · 网络”含义不同。
+const viaNetwork = computed(() => {
+  const device = props.device;
+  if (!props.showViaNetwork || device.kind !== "dlna" || device.onThisHost)
+    return null;
+  return device.viaNetwork;
+});
 const expanded = ref(false);
 const sublistId = useId();
 const hostTag = computed(() => {
@@ -65,12 +91,23 @@ function address(device: CastDevice) {
       <div class="device-info">
         <div class="device-heading">
           <h3>{{ device.name }}</h3>
-          <div v-if="hostTag || status" class="device-tags">
+          <div v-if="hostTag || viaNetwork || status" class="device-tags">
             <span
               v-if="hostTag"
               class="host-tag"
               title="该设备位于本机（非局域网中的其他设备）"
               >{{ hostTag }}</span
+            >
+            <span
+              v-if="viaNetwork"
+              class="via-network-tag"
+              :title="`经由本机「${networkLabels[viaNetwork]}」网络发现`"
+            >
+              <component
+                :is="networkIcons[viaNetwork]"
+                :size="12"
+                aria-hidden="true"
+              />{{ networkLabels[viaNetwork] }}</span
             >
             <span v-if="status" class="connection-status" role="status">{{
               statusLabels[status]
@@ -205,6 +242,18 @@ function address(device: CastDevice) {
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--hover);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+.via-network-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--subtle);
   color: var(--muted);
   font-size: 12px;
   line-height: 18px;

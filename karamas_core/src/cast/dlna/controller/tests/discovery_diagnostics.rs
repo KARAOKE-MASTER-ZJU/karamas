@@ -46,6 +46,7 @@ async fn discovery_reports_duplicates_filters_and_errors_while_preserving_valid_
         Ok(server),
         Err(rupnp::Error::ParseError("fixture malformed description")),
     ];
+    let results = results.into_iter().map(|result| (result, None));
     let devices =
         collect_discovery_results(futures::stream::iter(results), Instant::now(), |_| {}).await;
     assert_eq!(devices.len(), 1);
@@ -72,6 +73,8 @@ async fn reads_udn_when_present_and_still_parses_without_it() {
             .unwrap();
         server.await.unwrap();
         assert_eq!(device.udn(), expected);
+        // 手动输入的设备没有经过搜索，不知道是从哪种网络发现的。
+        assert_eq!(device.via, None);
     }
 }
 
@@ -83,8 +86,8 @@ async fn discovery_notifies_devices_before_location_stream_closes() {
 </device></root>"#;
     let (url, server) = serve_description(xml.to_owned(), 200).await;
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-    sender.send(url.clone()).unwrap();
-    sender.send(url.clone()).unwrap();
+    sender.send((url.clone(), None)).unwrap();
+    sender.send((url.clone(), None)).unwrap();
     let (updates, mut received) = tokio::sync::mpsc::unbounded_channel();
     let collection = collect_discovery_results(
         resolve_discovery_locations(tokio_stream::wrappers::UnboundedReceiverStream::new(

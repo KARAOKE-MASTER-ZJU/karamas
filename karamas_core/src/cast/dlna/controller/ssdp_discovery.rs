@@ -134,7 +134,7 @@ async fn probe_target(
     local_ip: Ipv4Addr,
     destination: SocketAddr,
     window: Duration,
-    on_location: &(impl Fn(&str) + Sync),
+    on_location: &(impl Fn(&str, Option<Ipv4Addr>) + Sync),
 ) -> std::io::Result<ProbeReport> {
     let socket = create_probe_socket(local_ip).await?;
     let local = socket.local_addr()?;
@@ -198,7 +198,7 @@ async fn probe_target(
                             log::debug!(target: "DLNA_SSDP", "UDP收到响应：请求目标={}，来源={}，字节={}，ST={}，USN={}，LOCATION={}", target, source, size, log_field(reply.st), log_field(reply.usn), discovery_endpoint(reply.location));
                         }
                         if report.locations.insert(reply.location.to_owned()) {
-                            on_location(reply.location);
+                            on_location(reply.location, Some(local_ip));
                         } else {
                             report.duplicates += 1;
                         }
@@ -223,9 +223,9 @@ async fn probe_target(
     Ok(report)
 }
 
-/// SSDP 发现设备，收到新的描述地址就通知调用方。
+/// SSDP 发现设备，收到新的描述地址就通知调用方，并带上收到回应的本机地址。
 pub(super) async fn discover_locations(
-    on_location: impl Fn(&str) + Sync,
+    on_location: impl Fn(&str, Option<Ipv4Addr>) + Sync,
 ) -> Result<(), rupnp::Error> {
     let destination: SocketAddr = DESTINATION.parse().expect("constant IPv4 endpoint");
     let interfaces = getifaddrs::getifaddrs().map_err(|error| {
@@ -248,7 +248,7 @@ async fn search_interfaces(
     interfaces: &[DiscoveryInterface],
     destination: SocketAddr,
     window: Duration,
-    on_location: &(impl Fn(&str) + Sync),
+    on_location: &(impl Fn(&str, Option<Ipv4Addr>) + Sync),
 ) -> Result<Vec<String>, rupnp::Error> {
     if interfaces.is_empty() {
         log::warn!(target: "DLNA_SSDP", "没有可用于SSDP搜索的IPv4网卡");
@@ -258,10 +258,11 @@ async fn search_interfaces(
         )));
     }
     let locations = Mutex::new(BTreeSet::new());
-    let notify_location = |location: &str| {
+    // 同一地址从几张网卡收到时，记最先收到的那张。
+    let notify_location = |location: &str, via: Option<Ipv4Addr>| {
         let is_new = locations.lock().unwrap().insert(location.to_owned());
         if is_new {
-            on_location(location);
+            on_location(location, via);
         }
     };
     let mut probes = Vec::new();

@@ -94,7 +94,7 @@ pub(super) fn parse_announcement(bytes: &[u8]) -> Option<&str> {
 pub(super) async fn listen(
     interfaces: &[DiscoveryInterface],
     group: SocketAddrV4,
-    on_location: &(impl Fn(&str) + Sync),
+    on_location: &(impl Fn(&str, Option<Ipv4Addr>) + Sync),
 ) -> io::Result<()> {
     let socket = open_listener(interfaces, group)?;
     let deadline = Instant::now() + ANNOUNCEMENT_WINDOW;
@@ -111,7 +111,8 @@ pub(super) async fn listen(
                     && locations.insert(location.to_owned())
                 {
                     log::info!(target: "DLNA_SSDP", "收到 SSDP 上线公告：来源={}，描述地址={}", source, super::discovery_endpoint(location));
-                    on_location(location);
+                    // 一个 socket 监听所有网卡，分不出是哪张网卡收到的。
+                    on_location(location, None);
                 }
             }
         }
