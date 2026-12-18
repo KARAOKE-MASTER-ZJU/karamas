@@ -28,7 +28,7 @@ pub use engine::{
     volume_up_core,
 };
 pub use error::CoreError;
-pub use lan::{LanNetwork, set_lan_networks};
+pub use lan::{HostNetwork, HostNetworkKind, LanNetwork, set_host_networks, set_lan_networks};
 pub use media::server::SharedState;
 pub use sources::{MediaQuality, get_media_qualities};
 

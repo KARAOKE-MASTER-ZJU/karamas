@@ -46,6 +46,39 @@ const devices = computed(() => {
     ? [selected, ...found]
     : found;
 });
+// 本机上同一程序的多个地址合成一行，放在组内第一条出现的位置；组内按推荐顺序排。
+const rows = computed(() => {
+  const groups: { key: string; devices: CastDevice[] }[] = [];
+  const hostGroups = new Map<string, CastDevice[]>();
+  for (const device of devices.value) {
+    const group = device.kind === "dlna" ? device.hostGroup : null;
+    const members = group === null ? undefined : hostGroups.get(group);
+    if (members) {
+      members.push(device);
+    } else if (group === null) {
+      groups.push({ key: deviceKey(device), devices: [device] });
+    } else {
+      const created = [device];
+      hostGroups.set(group, created);
+      groups.push({ key: `host:${group}`, devices: created });
+    }
+  }
+  return groups.flatMap(({ key, devices: members }) => {
+    const ranked = [...members].sort((a, b) => hostRank(a) - hostRank(b));
+    const recommended = ranked[0];
+    if (!recommended) return [];
+    // 已选的地址留在主行，展开时主行不动。
+    const featured = ranked.find(isSelected) ?? recommended;
+    return [
+      {
+        key,
+        device: featured,
+        alternatives: ranked.filter((device) => device !== featured),
+        recommended,
+      },
+    ];
+  });
+});
 const isSearching = computed(() => searching[discoveryMode.value]);
 const searchLabel = computed(() =>
   isSearching.value
@@ -63,6 +96,9 @@ function deviceKey(device: CastDevice) {
     : device.kind === "local"
       ? "local"
       : device.buvid;
+}
+function hostRank(device: CastDevice) {
+  return device.kind === "dlna" ? device.hostRank : 0;
 }
 function isSelected(device: CastDevice) {
   return (
@@ -178,12 +214,14 @@ async function selectDevice(device: CastDevice) {
       :disabled="casting.busy"
       @submit="resolveDevice(selectDevice)"
     />
-    <ul v-if="devices.length" class="device-list">
+    <ul v-if="rows.length" class="device-list">
       <DeviceRow
-        v-for="device in devices"
-        :key="deviceKey(device)"
-        :device="device"
-        :status="deviceStatus(device)"
+        v-for="row in rows"
+        :key="row.key"
+        :device="row.device"
+        :alternatives="row.alternatives"
+        :recommended="row.recommended"
+        :status="deviceStatus(row.device)"
         :disabled="casting.busy || resolvingDevice"
         @select="selectDevice"
         @retry="retryDevice"

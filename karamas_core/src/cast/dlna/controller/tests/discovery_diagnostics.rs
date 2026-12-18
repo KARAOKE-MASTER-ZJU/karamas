@@ -52,6 +52,29 @@ async fn discovery_reports_duplicates_filters_and_errors_while_preserving_valid_
     assert_eq!(devices[0].friendly_name, "Test renderer");
 }
 
+// UDN 按可选属性读取：描述带 UDN 时能读到，不带时设备照常解析，只是不参与合并。
+#[tokio::test]
+async fn reads_udn_when_present_and_still_parses_without_it() {
+    for (element, expected) in [
+        ("<UDN>uuid:42e9cb30</UDN>", Some("uuid:42e9cb30")),
+        ("", None),
+    ] {
+        let xml = format!(
+            r#"<root><device>
+<deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>
+<friendlyName>Test renderer</friendlyName>{element}
+</device></root>"#
+        );
+        let (url, server) = serve_description(xml, 200).await;
+        let device = DlnaController::new()
+            .get_device_from_url(&url)
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(device.udn(), expected);
+    }
+}
+
 #[tokio::test]
 async fn discovery_notifies_devices_before_location_stream_closes() {
     let xml = r#"<root><device>

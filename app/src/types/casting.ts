@@ -13,7 +13,14 @@ export interface DlnaDevice {
   onThisHost: boolean;
   // 本机乐播等投屏 App 的转发端，电视访问不到本机反向代理。
   leboBridge: boolean;
+  // 本机地址所在网络的类型；不在本机或系统没给出类型时为 null。
+  hostNetwork: HostNetworkKind | null;
+  // 合并键：在本机且有 UDN 时是 UDN，否则为 null，不参与合并。
+  hostGroup: string | null;
+  // 组内推荐顺序，小的优先。
+  hostRank: number;
 }
+export type HostNetworkKind = "wifi" | "ethernet" | "cellular" | "vpn";
 export interface BilibiliDevice {
   name: string;
   brand: string;

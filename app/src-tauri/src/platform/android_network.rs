@@ -45,3 +45,24 @@ pub fn update_networks<'caller>(
         })
         .resolve::<ThrowRuntimeExAndDefault>();
 }
+
+/// `NetworkRouting.kt` 在本机网络或其类型变化时报告各网络的类型和地址。
+#[jni_mangle("zju.idol.karamas.NetworkRouting")]
+pub fn update_host_networks<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _routing: JObject<'caller>,
+    networks: JString<'caller>,
+) {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<()> {
+            let networks = networks.try_to_string(env)?;
+            match serde_json::from_str::<Vec<karamas_core::HostNetwork>>(&networks) {
+                Ok(networks) => karamas_core::set_host_networks(&networks),
+                Err(error) => {
+                    log::warn!(target: "ANDROID_NETWORK", "无法解析本机网络类型：{error}，内容={networks}")
+                }
+            }
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>();
+}

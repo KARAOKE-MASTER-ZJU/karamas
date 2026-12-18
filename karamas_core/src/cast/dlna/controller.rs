@@ -123,6 +123,13 @@ pub struct DlnaDevice {
     pub services: Vec<URN>,
 }
 
+impl DlnaDevice {
+    /// 设备描述里的 UDN；描述没有时为 None。
+    pub fn udn(&self) -> Option<&str> {
+        self.device.get_extra_property("UDN")
+    }
+}
+
 #[derive(Clone)]
 pub struct DlnaController;
 

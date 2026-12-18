@@ -4,9 +4,12 @@
 //! 绑定到所在的局域网；目标不在已知局域网时交给系统路由，例如手机热点下的设备。
 
 mod connector;
+mod host_networks;
 pub(crate) mod http;
 
 pub(crate) use connector::LanConnector;
+pub(crate) use host_networks::host_networks;
+pub use host_networks::{HostNetwork, HostNetworkKind, set_host_networks};
 
 use serde::Deserialize;
 use socket2::SockRef;
@@ -149,9 +152,9 @@ mod android {
     }
 }
 
-/// 读取投屏设备时使用局域网连接。
+/// 读取投屏设备时使用局域网连接。UDN 作为可选属性读取，缺失的设备照常可用。
 pub(crate) async fn device_from_url(url: ::http::Uri) -> Result<rupnp::Device, rupnp::Error> {
-    rupnp::Device::from_url_with_connector(url, &[], LanConnector).await
+    rupnp::Device::from_url_with_connector(url, &["UDN"], LanConnector).await
 }
 
 #[cfg(test)]

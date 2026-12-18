@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { Cast, Tv, Monitor, RotateCw } from "@lucide/vue";
-import type { CastDevice } from "@/types/casting";
+import { computed, ref, useId } from "vue";
+import { Cast, ChevronDown, Tv, Monitor, RotateCw } from "@lucide/vue";
+import type { CastDevice, HostNetworkKind } from "@/types/casting";
 
-defineProps<{
+const props = defineProps<{
   device: CastDevice;
+  // 本机上同一程序的其他地址，按推荐顺序排列。
+  alternatives: CastDevice[];
+  recommended: CastDevice;
   status: "waiting" | "connecting" | "connected" | "disconnected" | null;
   disabled: boolean;
 }>();
@@ -17,88 +21,164 @@ const statusLabels = {
   connected: "已连接",
   disconnected: "未连接",
 };
+const networkLabels: Record<HostNetworkKind, string> = {
+  wifi: "WLAN",
+  ethernet: "有线",
+  cellular: "移动数据",
+  vpn: "VPN",
+};
+const expanded = ref(false);
+const sublistId = useId();
+const hostTag = computed(() => {
+  const device = props.device;
+  if (device.kind !== "dlna" || !device.onThisHost) return null;
+  return device.hostNetwork
+    ? `本机 · ${networkLabels[device.hostNetwork]}`
+    : "本机";
+});
+// 同组有已知类型时，没有类型的地址标“其他网络”，子项才对得齐。
+const anyNetwork = computed(() =>
+  [props.device, ...props.alternatives].some(
+    (device) => device.kind === "dlna" && device.hostNetwork,
+  ),
+);
+function networkTag(device: CastDevice) {
+  if (device.kind !== "dlna") return null;
+  if (device.hostNetwork) return networkLabels[device.hostNetwork];
+  return anyNetwork.value ? "其他网络" : null;
+}
+function address(device: CastDevice) {
+  return device.kind === "dlna" ? device.location : "";
+}
 </script>
 
 <template>
-  <li class="device-row" :class="{ active: status === 'connected' }">
-    <component
-      :is="
-        device.kind === 'dlna' ? Cast : device.kind === 'local' ? Monitor : Tv
-      "
-      :size="20"
-    />
-    <div class="device-info">
-      <div class="device-heading">
-        <h3>{{ device.name }}</h3>
-        <div
-          v-if="(device.kind === 'dlna' && device.onThisHost) || status"
-          class="device-tags"
-        >
-          <span
-            v-if="device.kind === 'dlna' && device.onThisHost"
-            class="host-tag"
-            title="该设备位于本机（非局域网中的其他设备）"
-            >本机</span
-          >
-          <span v-if="status" class="connection-status" role="status">{{
-            statusLabels[status]
-          }}</span>
+  <li class="device-item" :class="{ active: status === 'connected' }">
+    <div class="device-row">
+      <component
+        :is="
+          device.kind === 'dlna' ? Cast : device.kind === 'local' ? Monitor : Tv
+        "
+        :size="20"
+      />
+      <div class="device-info">
+        <div class="device-heading">
+          <h3>{{ device.name }}</h3>
+          <div v-if="hostTag || status" class="device-tags">
+            <span
+              v-if="hostTag"
+              class="host-tag"
+              title="该设备位于本机（非局域网中的其他设备）"
+              >{{ hostTag }}</span
+            >
+            <span v-if="status" class="connection-status" role="status">{{
+              statusLabels[status]
+            }}</span>
+          </div>
         </div>
+        <p>
+          {{
+            device.kind === "dlna"
+              ? device.location
+              : device.kind === "local"
+                ? "在本机播放视频和声音"
+                : [device.brand, device.model].filter(Boolean).join(" · ")
+          }}
+        </p>
+        <button
+          v-if="alternatives.length"
+          type="button"
+          class="expand-trigger"
+          :aria-expanded="expanded"
+          :aria-controls="sublistId"
+          @click="expanded = !expanded"
+        >
+          <span>其他 {{ alternatives.length }} 个地址</span>
+          <ChevronDown :size="14" aria-hidden="true" />
+        </button>
       </div>
-      <p>
+      <button
+        v-if="status === 'disconnected'"
+        class="icon-button"
+        aria-label="重试连接"
+        :disabled="disabled"
+        @click="emit('retry', device)"
+      >
+        <RotateCw :size="18" aria-hidden="true" />
+      </button>
+      <button
+        class="button secondary"
+        :disabled="disabled"
+        @click="emit('select', device)"
+      >
         {{
-          device.kind === "dlna"
-            ? device.location
-            : device.kind === "local"
-              ? "在本机播放视频和声音"
-              : [device.brand, device.model].filter(Boolean).join(" · ")
+          status === "connected"
+            ? device.kind === "local"
+              ? "关闭"
+              : "断开"
+            : status
+              ? "取消"
+              : device.kind === "local"
+                ? "开启"
+                : "连接"
         }}
-      </p>
+      </button>
     </div>
-    <button
-      v-if="status === 'disconnected'"
-      class="icon-button"
-      aria-label="重试连接"
-      :disabled="disabled"
-      @click="emit('retry', device)"
+    <ul
+      v-if="alternatives.length"
+      v-show="expanded"
+      :id="sublistId"
+      class="address-sublist"
+      :aria-label="`${device.name} 的其他可用地址`"
     >
-      <RotateCw :size="18" aria-hidden="true" />
-    </button>
-    <button
-      class="button secondary"
-      :disabled="disabled"
-      @click="emit('select', device)"
-    >
-      {{
-        status === "connected"
-          ? device.kind === "local"
-            ? "关闭"
-            : "断开"
-          : status
-            ? "取消"
-            : device.kind === "local"
-              ? "开启"
-              : "连接"
-      }}
-    </button>
+      <li
+        v-for="alternative in alternatives"
+        :key="address(alternative)"
+        class="address-subrow"
+      >
+        <div class="address-subinfo">
+          <div
+            v-if="networkTag(alternative) || alternative === recommended"
+            class="device-tags"
+          >
+            <span v-if="networkTag(alternative)" class="host-tag">{{
+              networkTag(alternative)
+            }}</span>
+            <span v-if="alternative === recommended" class="recommended-tag"
+              >推荐</span
+            >
+          </div>
+          <p>{{ address(alternative) }}</p>
+        </div>
+        <button
+          class="button secondary sub-button"
+          :disabled="disabled"
+          @click="emit('select', alternative)"
+        >
+          连接
+        </button>
+      </li>
+    </ul>
   </li>
 </template>
 
 <style scoped>
+.device-item {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+.device-item:last-child {
+  border-bottom: 0;
+}
 .device-row {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 16px 0;
-  border-bottom: 1px solid var(--line);
-}
-.device-row:last-child {
-  border-bottom: 0;
 }
 .device-row > svg {
   color: var(--muted);
 }
-.device-row.active > svg {
+.device-item.active > .device-row > svg {
   color: var(--accent);
 }
 .device-heading {
@@ -128,6 +208,16 @@ const statusLabels = {
   font-size: 12px;
   line-height: 18px;
 }
+.recommended-tag {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border: 1px solid var(--input-line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+}
 .connection-status {
   flex-shrink: 0;
   padding: 1px 6px;
@@ -150,5 +240,84 @@ const statusLabels = {
   font-size: 12px;
   line-height: 1.6;
   color: var(--muted);
+}
+.expand-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin: 4px 0 0 -6px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+}
+.expand-trigger:hover {
+  background: var(--hover);
+}
+.expand-trigger > svg {
+  transition: transform 0.15s ease;
+}
+.expand-trigger[aria-expanded="true"] > svg {
+  transform: rotate(180deg);
+}
+@media (pointer: coarse) {
+  .expand-trigger::after {
+    content: "";
+    position: absolute;
+    inset: -4px -2px;
+  }
+}
+.address-sublist {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0 0 0 12px;
+  border-left: 2px solid var(--line);
+}
+.address-subrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.address-subrow:first-child {
+  padding-top: 4px;
+}
+.address-subrow:last-child {
+  padding-bottom: 2px;
+  border-bottom: 0;
+}
+.address-subinfo {
+  flex: 1;
+  min-width: 0;
+}
+.address-subinfo .device-tags {
+  margin-bottom: 4px;
+}
+.address-subinfo p {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.sub-button {
+  height: 34px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+@media (min-width: 641px) {
+  .address-sublist {
+    margin-left: 34px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .expand-trigger > svg {
+    transition: none;
+  }
 }
 </style>

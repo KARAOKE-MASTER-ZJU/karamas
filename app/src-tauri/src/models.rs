@@ -15,15 +15,25 @@ pub struct DlnaDeviceInfo {
     pub on_this_host: bool,
     /// 本机乐播等投屏 App 的转发端，电视访问不到本机反向代理。
     pub lebo_bridge: bool,
+    /// 本机地址所在网络的类型；不在本机或系统没给出类型时为 null。
+    pub host_network: Option<karamas_core::HostNetworkKind>,
+    /// 合并键：在本机且有 UDN 时是 UDN，否则为 null，不参与合并。
+    pub host_group: Option<String>,
+    /// 组内推荐顺序，小的优先。
+    pub host_rank: u8,
 }
 
 impl DlnaDeviceInfo {
     pub fn new(device: &DlnaDevice, hosts: &HostAddresses) -> Self {
+        let placement = hosts.place(&device.location, device.udn());
         Self {
             name: device.friendly_name.clone(),
             location: device.location.clone(),
-            on_this_host: hosts.hosts(&device.location),
-            lebo_bridge: hosts.hosts_lebo_bridge(&device.location),
+            on_this_host: placement.on_this_host,
+            lebo_bridge: placement.lebo_bridge,
+            host_network: placement.network,
+            host_group: placement.group,
+            host_rank: placement.rank,
         }
     }
 }

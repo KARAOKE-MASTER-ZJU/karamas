@@ -2,41 +2,76 @@
 //!
 //! 转发端只把控制命令转给电视，电视自己来取流，访问不到本机的反向代理地址。
 
+use crate::lan::HostNetworkKind;
 use std::net::IpAddr;
 
 /// 乐播 SDK 的 DLNA 接收端固定监听的端口。
 const LEBO_BRIDGE_PORT: u16 = 38521;
 
-/// 本机网卡地址的快照。一次搜索共用一份，不为每台设备重新枚举网卡。
-pub struct HostAddresses(Vec<IpAddr>);
+/// 设备在本机上的情况，设备列表据此标注本机条目，并合并同一程序的多个地址。
+pub struct HostPlacement {
+    pub on_this_host: bool,
+    pub lebo_bridge: bool,
+    /// 本机地址所在网络的类型；不在本机或系统没给出类型时为 None。
+    pub network: Option<HostNetworkKind>,
+    /// 合并键：在本机且有 UDN 时是 UDN。别的机器上的设备可能撞 UDN，不合并。
+    pub group: Option<String>,
+    /// 组内推荐顺序，小的优先。
+    pub rank: u8,
+}
+
+/// 本机网卡地址和网络类型的快照。一次搜索共用一份，不为每台设备重新枚举网卡。
+pub struct HostAddresses {
+    addresses: Vec<IpAddr>,
+    networks: Vec<(IpAddr, HostNetworkKind)>,
+}
 
 impl HostAddresses {
     /// 枚举本机网卡地址；失败时视为没有本机地址，只影响标记，不影响搜索。
     pub fn load() -> Self {
-        match getifaddrs::getifaddrs() {
-            Ok(interfaces) => Self::new(
-                interfaces
-                    .into_iter()
-                    .filter_map(|interface| interface.address.ip_addr()),
-            ),
+        let addresses = match getifaddrs::getifaddrs() {
+            Ok(interfaces) => interfaces
+                .into_iter()
+                .filter_map(|interface| interface.address.ip_addr())
+                .collect(),
             Err(error) => {
                 log::warn!(target: "DLNA_DISCOVERY", "枚举网卡失败，无法识别本机设备：错误={}", error);
-                Self(Vec::new())
+                Vec::new()
             }
+        };
+        Self::new(addresses, crate::lan::host_networks())
+    }
+
+    fn new(
+        addresses: impl IntoIterator<Item = IpAddr>,
+        networks: Vec<(IpAddr, HostNetworkKind)>,
+    ) -> Self {
+        Self {
+            addresses: addresses.into_iter().map(|ip| ip.to_canonical()).collect(),
+            networks,
         }
     }
 
-    fn new(addresses: impl IntoIterator<Item = IpAddr>) -> Self {
-        Self(addresses.into_iter().map(|ip| ip.to_canonical()).collect())
+    /// 按描述地址和 UDN 判断设备在本机上的情况。
+    pub fn place(&self, location: &str, udn: Option<&str>) -> HostPlacement {
+        let on_this_host = self.hosts(location);
+        let network = self.network(location);
+        HostPlacement {
+            on_this_host,
+            lebo_bridge: self.hosts_lebo_bridge(location),
+            network,
+            group: udn.filter(|_| on_this_host).map(str::to_owned),
+            rank: rank(network),
+        }
     }
 
     /// 描述地址的主机是本机网卡地址或回环地址。
-    pub fn hosts(&self, location: &str) -> bool {
+    fn hosts(&self, location: &str) -> bool {
         location_address(location).is_some_and(|(address, _)| self.contains(address))
     }
 
     /// 本机地址上的 38521 端口，视为乐播转发端。
-    pub fn hosts_lebo_bridge(&self, location: &str) -> bool {
+    fn hosts_lebo_bridge(&self, location: &str) -> bool {
         let Some((address, port)) = location_address(location) else {
             return false;
         };
@@ -47,8 +82,26 @@ impl HostAddresses {
         matched
     }
 
+    fn network(&self, location: &str) -> Option<HostNetworkKind> {
+        let (address, _) = location_address(location)?;
+        self.networks
+            .iter()
+            .find(|(network_address, _)| *network_address == address)
+            .map(|(_, kind)| *kind)
+    }
+
     fn contains(&self, address: IpAddr) -> bool {
-        address.is_loopback() || self.0.contains(&address)
+        address.is_loopback() || self.addresses.contains(&address)
+    }
+}
+
+/// 电视能连上来的局域网优先，移动数据和 VPN 上的地址电视多半够不着。
+fn rank(network: Option<HostNetworkKind>) -> u8 {
+    match network {
+        Some(HostNetworkKind::Wifi | HostNetworkKind::Ethernet) => 0,
+        None => 1,
+        Some(HostNetworkKind::Cellular) => 2,
+        Some(HostNetworkKind::Vpn) => 3,
     }
 }
 
@@ -70,7 +123,7 @@ mod tests {
     // 本机标签只看主机是不是本机地址；乐播转发端还要求端口是 38521。
     #[test]
     fn marks_this_host_and_lebo_bridge_by_address_and_port() {
-        let hosts = HostAddresses::new(["10.135.149.198".parse().unwrap()]);
+        let hosts = HostAddresses::new(["10.135.149.198".parse().unwrap()], Vec::new());
         let cases = [
             ("http://10.135.149.198:38521/description.xml", true, true),
             ("http://10.135.149.198:2002/", true, false),
@@ -81,8 +134,56 @@ mod tests {
             ("not a url", false, false),
         ];
         for (location, on_this_host, lebo_bridge) in cases {
-            assert_eq!(hosts.hosts(location), on_this_host, "{location}");
-            assert_eq!(hosts.hosts_lebo_bridge(location), lebo_bridge, "{location}");
+            let placement = hosts.place(location, None);
+            assert_eq!(placement.on_this_host, on_this_host, "{location}");
+            assert_eq!(placement.lebo_bridge, lebo_bridge, "{location}");
         }
+    }
+
+    // 只有本机上带 UDN 的条目参与合并；组内 Wi-Fi、有线优先，其次没有类型（如手机热点），
+    // 再次移动数据，VPN 最后。
+    #[test]
+    fn groups_only_host_entries_and_ranks_by_network() {
+        let address = |ip: &str| ip.parse::<IpAddr>().unwrap();
+        let hosts = HostAddresses::new(
+            [
+                "192.168.1.34",
+                "10.135.149.198",
+                "10.252.176.209",
+                "172.19.0.1",
+                "192.168.2.5",
+            ]
+            .map(address),
+            vec![
+                (address("192.168.1.34"), HostNetworkKind::Wifi),
+                (address("192.168.2.5"), HostNetworkKind::Ethernet),
+                (address("10.252.176.209"), HostNetworkKind::Cellular),
+                (address("172.19.0.1"), HostNetworkKind::Vpn),
+            ],
+        );
+        let udn = Some("uuid:42e9cb30");
+        let cases = [
+            ("http://192.168.1.34:38521/", Some(HostNetworkKind::Wifi), 0),
+            (
+                "http://192.168.2.5:38521/",
+                Some(HostNetworkKind::Ethernet),
+                0,
+            ),
+            ("http://10.135.149.198:38521/", None, 1),
+            (
+                "http://10.252.176.209:38521/",
+                Some(HostNetworkKind::Cellular),
+                2,
+            ),
+            ("http://172.19.0.1:38521/", Some(HostNetworkKind::Vpn), 3),
+        ];
+        for (location, network, rank) in cases {
+            let placement = hosts.place(location, udn);
+            assert_eq!(placement.network, network, "{location}");
+            assert_eq!(placement.rank, rank, "{location}");
+            assert_eq!(placement.group.as_deref(), udn, "{location}");
+            assert_eq!(hosts.place(location, None).group, None, "{location}");
+        }
+        assert_eq!(hosts.place("http://192.168.1.80:49152/", udn).group, None);
     }
 }
