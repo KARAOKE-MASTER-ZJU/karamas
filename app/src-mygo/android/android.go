@@ -9,6 +9,8 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+
+	"karamas/core/lan"
 )
 
 var host = mygo.Native("karamas")
@@ -33,26 +35,8 @@ func on[T any](event string, f func(T)) {
 	})
 }
 
-// Network 系统网络。
-type Network struct {
-	// Handle android_setsocknetwork 使用的句柄。
-	Handle uint64 `json:"handle"`
-	// Kind wifi、ethernet、cellular、vpn，系统没有给出时为空。
-	Kind      string   `json:"kind"`
-	Addresses []string `json:"addresses"`
-}
-
-// Networks 本机当前的全部网络。
-type Networks struct {
-	Networks []Network `json:"networks"`
-	// Internet 双网分流接通后承载联网请求的移动数据，0 表示使用系统默认网络。
-	Internet uint64 `json:"internet"`
-	// Hotspots 正在共享的 Wi-Fi 热点网卡名，Android 16 起提供。
-	Hotspots []string `json:"hotspots"`
-}
-
 // OnNetworks 在网络连接、断开、地址或类型变化时调用 f。
-func OnNetworks(f func(Networks)) { on("networks", f) }
+func OnNetworks(f func(lan.State)) { on("networks", f) }
 
 // OnClosed 在用户关闭应用页面、而进程仍在运行时调用 f。
 func OnClosed(f func()) { on("closed", func(any) { f() }) }

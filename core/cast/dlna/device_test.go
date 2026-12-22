@@ -278,7 +278,10 @@ func TestDeviceTimes(t *testing.T) {
 func TestHostPlacement(t *testing.T) {
 	flat := func(s string) netip.Prefix { return netip.MustParsePrefix(s + "/24") }
 	addr := netip.MustParseAddr
-	hosts := newHosts(
+	network := func(kind lan.Kind, s string) lan.Network {
+		return lan.Network{Kind: kind, Addresses: []netip.Prefix{flat(s)}}
+	}
+	hosts := &Hosts{
 		[]lan.Interface{
 			{Name: "wlan0", Prefix: flat("192.168.1.34")},
 			{Name: "rmnet0", Prefix: flat("10.252.176.209")},
@@ -288,14 +291,16 @@ func TestHostPlacement(t *testing.T) {
 			// 名字像热点但系统没有报告，不能标成热点。
 			{Name: "ap1", Prefix: flat("10.135.149.198")},
 		},
-		[]lan.HostAddress{
-			{Addr: addr("192.168.1.34"), Kind: lan.WiFi},
-			{Addr: addr("192.168.2.5"), Kind: lan.Ethernet},
-			{Addr: addr("10.252.176.209"), Kind: lan.Cellular},
-			{Addr: addr("172.19.0.1"), Kind: lan.VPN},
+		lan.State{
+			Networks: []lan.Network{
+				network(lan.WiFi, "192.168.1.34"),
+				network(lan.Ethernet, "192.168.2.5"),
+				network(lan.Cellular, "10.252.176.209"),
+				network(lan.VPN, "172.19.0.1"),
+			},
+			Hotspots: []string{"ap0"},
 		},
-		[]string{"ap0"},
-	)
+	}
 	const udn = "uuid:42e9cb30"
 	own := func(lebo bool, kind lan.Kind, rank int) Placement {
 		return Placement{OnThisHost: true, LeboBridge: lebo, Network: kind, Group: udn, Rank: rank}

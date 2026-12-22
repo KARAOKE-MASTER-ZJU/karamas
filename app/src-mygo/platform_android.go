@@ -24,24 +24,7 @@ var networkLogger = log.New("ANDROID_NETWORK")
 
 // watchPlatform 接收系统的网络变化和页面关闭通知。
 func (a *App) watchPlatform() {
-	android.OnNetworks(func(state android.Networks) {
-		lan.SetInternet(state.Internet)
-		var networks []lan.Network
-		var hosts []lan.HostNetwork
-		for _, network := range state.Networks {
-			if network.Kind == "" {
-				continue
-			}
-			kind := lan.Kind(network.Kind)
-			hosts = append(hosts, lan.HostNetwork{Kind: kind, Addresses: network.Addresses})
-			if kind == lan.WiFi || kind == lan.Ethernet {
-				networks = append(networks, lan.Network{Handle: network.Handle, Addresses: network.Addresses})
-			}
-		}
-		lan.SetNetworks(networks)
-		lan.SetHostNetworks(hosts)
-		lan.SetHotspotInterfaces(state.Hotspots)
-	})
+	android.OnNetworks(lan.Update)
 	// 事件在主线程上触发，断开会等待正在进行的启动，不能在这里等。
 	android.OnClosed(func() {
 		go func() {

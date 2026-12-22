@@ -7,12 +7,9 @@ package lan
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
-	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -22,75 +19,8 @@ import (
 
 var logger = log.New("LAN")
 
-// Network 宿主报告的局域网：系统网络句柄和接口地址（地址/前缀长度）。
-type Network struct {
-	Handle    uint64   `json:"handle"`
-	Addresses []string `json:"addresses"`
-}
-
-type route struct {
-	handle uint64
-	prefix netip.Prefix
-}
-
-var (
-	routesMu sync.RWMutex
-	routes   []route
-	// 绑定失败只告警一次，网络变化后重新告警。
-	bindWarned atomic.Bool
-)
-
-// SetNetworks 更新可用的局域网，在网络连接、断开或地址变化时调用。
-func SetNetworks(networks []Network) {
-	summary := make([]string, len(networks))
-	for i, n := range networks {
-		summary[i] = fmt.Sprintf("%d（%s）", n.Handle, strings.Join(n.Addresses, "，"))
-	}
-	logger.Infof("局域网：%s", strings.Join(summary, "；"))
-	updated := parseRoutes(networks)
-	routesMu.Lock()
-	routes = updated
-	routesMu.Unlock()
-	bindWarned.Store(false)
-}
-
-func parseRoutes(networks []Network) []route {
-	var out []route
-	for _, n := range networks {
-		for _, address := range n.Addresses {
-			prefix, ok := parseAddress(address)
-			if !ok {
-				logger.Warnf("忽略无法识别的网络地址：%s", address)
-				continue
-			}
-			out = append(out, route{n.Handle, prefix})
-		}
-	}
-	return out
-}
-
-// parseAddress 解析“地址/前缀长度”。IPv6 链路本地地址可能带有 %接口名。
-func parseAddress(value string) (netip.Prefix, bool) {
-	address, bits, ok := strings.Cut(value, "/")
-	if !ok {
-		return netip.Prefix{}, false
-	}
-	address, _, _ = strings.Cut(address, "%")
-	prefix, err := netip.ParsePrefix(address + "/" + bits)
-	return prefix, err == nil
-}
-
-// pick 返回目标地址所在局域网的网络句柄，取前缀最长的一个；不在已知局域网时返回 0，表示由系统选择。
-func pick(routes []route, target netip.Addr) uint64 {
-	target = target.Unmap().WithZone("")
-	handle, bits := uint64(0), -1
-	for _, r := range routes {
-		if r.prefix.Contains(target) && r.prefix.Bits() > bits {
-			handle, bits = r.handle, r.prefix.Bits()
-		}
-	}
-	return handle
-}
+// bindWarned 绑定失败只告警一次，网络变化后重新告警。
+var bindWarned atomic.Bool
 
 // ControlFunc 在 socket 连接或绑定前调用，签名与 net.Dialer、net.ListenConfig 的 Control 一致。
 type ControlFunc func(network, address string, c syscall.RawConn) error
@@ -98,10 +28,7 @@ type ControlFunc func(network, address string, c syscall.RawConn) error
 // Control 返回让 socket 走 target 所在局域网的回调，用于监听和组播等目标不在地址里的 socket。
 func Control(target netip.Addr) ControlFunc {
 	return func(_, _ string, c syscall.RawConn) error {
-		routesMu.RLock()
-		handle := pick(routes, target)
-		routesMu.RUnlock()
-		return bind(c, handle, target)
+		return bind(c, Current().handleFor(target), target)
 	}
 }
 
@@ -128,6 +55,22 @@ func dialControl(network, address string, c syscall.RawConn) error {
 		return err
 	}
 	return Control(target.Addr())(network, address, c)
+}
+
+// InternetControl 让联网请求走 State.Internet 指定的网络，签名与 net.Dialer 的 Control 一致。
+func InternetControl(_, address string, c syscall.RawConn) error {
+	handle := Current().Internet
+	if handle == 0 {
+		return nil
+	}
+	target, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return err
+	}
+	if target.Addr().IsLoopback() {
+		return nil
+	}
+	return bind(c, handle, target.Addr())
 }
 
 // Client 发往局域网设备的客户端，按目标地址选择网络，不使用系统代理，也不跟随重定向。

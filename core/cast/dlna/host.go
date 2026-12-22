@@ -25,10 +25,10 @@ type Placement struct {
 	Rank int
 }
 
-// Hosts 本机网卡地址和网络类型的快照，一次搜索共用一份。
+// Hosts 本机网卡地址和网络信息的快照，一次搜索共用一份。
 type Hosts struct {
-	addresses map[netip.Addr]bool
-	networks  []lan.HostAddress
+	interfaces []lan.Interface
+	state      lan.State
 }
 
 // LoadHosts 枚举本机网卡地址；失败时视为没有本机地址，只影响标记，不影响搜索。
@@ -37,20 +37,7 @@ func LoadHosts() *Hosts {
 	if err != nil {
 		discoveryLog.Warnf("枚举网卡失败，无法识别本机设备：错误=%v", err)
 	}
-	return newHosts(interfaces, lan.HostAddresses(), lan.HotspotInterfaces())
-}
-
-func newHosts(interfaces []lan.Interface, networks []lan.HostAddress, hotspots []string) *Hosts {
-	h := &Hosts{addresses: make(map[netip.Addr]bool), networks: networks}
-	for _, i := range interfaces {
-		addr := i.Prefix.Addr()
-		h.addresses[addr] = true
-		// 只按系统报告的热点网卡名对应，不按名字猜。
-		if slices.Contains(hotspots, i.Name) {
-			h.networks = append(h.networks, lan.HostAddress{Addr: addr, Kind: lan.Hotspot})
-		}
-	}
-	return h
+	return &Hosts{interfaces, lan.Current()}
 }
 
 // Place 判断设备是否在本机上。
@@ -59,7 +46,8 @@ func (h *Hosts) Place(d *Device) Placement {
 	if !ok {
 		return Placement{Rank: rank("")}
 	}
-	p := Placement{OnThisHost: addr.IsLoopback() || h.addresses[addr], Network: h.kind(addr)}
+	onThisHost := addr.IsLoopback() || slices.ContainsFunc(h.interfaces, func(i lan.Interface) bool { return i.Prefix.Addr() == addr })
+	p := Placement{OnThisHost: onThisHost, Network: h.kind(addr)}
 	p.Rank = rank(p.Network)
 	if p.OnThisHost {
 		p.Group = d.UDN
@@ -74,9 +62,13 @@ func (h *Hosts) Place(d *Device) Placement {
 func (h *Hosts) Via(d *Device) lan.Kind { return h.kind(d.via) }
 
 func (h *Hosts) kind(addr netip.Addr) lan.Kind {
-	for _, n := range h.networks {
-		if n.Addr == addr {
-			return n.Kind
+	if kind := h.state.KindOf(addr); kind != "" {
+		return kind
+	}
+	// 只按系统报告的热点网卡名对应，不按名字猜。
+	for _, i := range h.interfaces {
+		if i.Prefix.Addr() == addr && slices.Contains(h.state.Hotspots, i.Name) {
+			return lan.Hotspot
 		}
 	}
 	return ""
