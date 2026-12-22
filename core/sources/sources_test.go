@@ -253,7 +253,7 @@ func TestAcFunPage(t *testing.T) {
 
 func indexedFormat(itag int, mime string, height int) youtubeFormat {
 	return youtubeFormat{
-		Itag: itag, URL: "https://cdn.example/" + fmt.Sprint(itag), MIME: mime, Height: height, Bitrate: 1000,
+		Itag: itag, URL: "https://cdn.example/" + fmt.Sprint(itag), MIME: mime, Height: height, Bitrate: 1000, Size: 5000,
 		InitRange: &youtubeRange{"0", "99"}, IndexRange: &youtubeRange{"100", "199"},
 	}
 }
@@ -313,48 +313,117 @@ func TestYouTubeLinks(t *testing.T) {
 	}
 }
 
-// 查询要带上 YouTube 分配的访客标识；视频不能播放时把原因告诉用户。
-func TestResolveYouTube(t *testing.T) {
-	playable := true
+// youtube 内存中的 YouTube，依次分配 visitors 中的访客。
+type youtube struct {
+	visitors []string
+	// restricted 只能读取媒体开头的访客。
+	restricted map[string]bool
+	// playability 视频的可播放状态。
+	playability map[string]any
+	// queried 查询视频时使用的访客。
+	queried []string
+}
+
+func newYouTube(t *testing.T, visitors ...string) *youtube {
+	t.Helper()
+	y := &youtube{visitors: visitors, restricted: map[string]bool{}, playability: map[string]any{"status": "OK"}}
+	lastVisitor.Store(nil)
+	t.Cleanup(func() { lastVisitor.Store(nil) })
 	serve(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/sw.js_data" {
-			device := make([]any, 14)
-			device[0], device[1], device[13] = "en", "JP", "访客"
-			io.WriteString(w, ")]}'"+toJSON(t, []any{[]any{nil, nil, []any{[]any{device}}}}))
-			return
-		}
-		var body struct {
-			Context struct {
-				Client struct{ VisitorData string }
+		switch {
+		case r.URL.Path == "/sw.js_data":
+			if len(y.visitors) == 0 {
+				http.Error(w, "", http.StatusTooManyRequests)
+				return
 			}
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Context.Client.VisitorData != "访客" {
-			t.Errorf("请求带的访客标识是 %q，%v", body.Context.Client.VisitorData, err)
-		}
-		if !playable {
-			io.WriteString(w, `{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"请登录"}}`)
-			return
-		}
-		io.WriteString(w, toJSON(t, map[string]any{
-			"playabilityStatus": map[string]any{"status": "OK"},
-			"videoDetails":      map[string]any{"lengthSeconds": "241"},
-			"streamingData": map[string]any{"adaptiveFormats": []any{
+			device := make([]any, 14)
+			device[0], device[1], device[13] = "en", "JP", y.visitors[0]
+			y.visitors = y.visitors[1:]
+			io.WriteString(w, ")]}'"+toJSON(t, []any{[]any{nil, nil, []any{[]any{device}}}}))
+		case r.Host == "cdn.example":
+			if r.Header.Get("Range") != "bytes=4999-4999" {
+				t.Errorf("试读了 %s 的 %s", r.URL, r.Header.Get("Range"))
+			}
+			if y.restricted[r.URL.Query().Get("visitor")] {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Range", "bytes 4999-4999/5000")
+			w.WriteHeader(http.StatusPartialContent)
+			io.WriteString(w, "x")
+		default:
+			var body struct {
+				Context struct {
+					Client struct{ VisitorData string }
+				}
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			visitor := body.Context.Client.VisitorData
+			y.queried = append(y.queried, visitor)
+			formats := []youtubeFormat{
 				indexedFormat(137, `video/mp4; codecs="avc1.640028"`, 1080), indexedFormat(140, `audio/mp4; codecs="mp4a.40.2"`, 0),
-			}},
-		}))
+			}
+			for i := range formats {
+				formats[i].URL += "?visitor=" + visitor
+			}
+			io.WriteString(w, toJSON(t, map[string]any{
+				"playabilityStatus": y.playability,
+				"videoDetails":      map[string]any{"lengthSeconds": "241"},
+				"streamingData":     map[string]any{"adaptiveFormats": formats},
+			}))
+		}
 	})
-	const song = "https://youtu.be/dQw4w9WgXcQ"
-	media, err := ResolveYouTube(t.Context(), song, 1080)
+	return y
+}
+
+const youtubeSong = "https://youtu.be/dQw4w9WgXcQ"
+
+func TestResolveYouTube(t *testing.T) {
+	y := newYouTube(t, "a")
+	media, err := ResolveYouTube(t.Context(), youtubeSong, 1080)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if media.Quality != model.P1080 || media.Duration != 241 || media.Tracks == nil || media.VideoURL != "https://cdn.example/137" {
+	if media.Quality != model.P1080 || media.Duration != 241 || media.Tracks == nil || media.VideoURL != "https://cdn.example/137?visitor=a" {
 		t.Errorf("得到 %+v", media)
 	}
-	playable = false
-	if _, err := ResolveYouTube(t.Context(), song, 1080); err == nil || !strings.Contains(err.Error(), "请登录") {
+	// 视频不能播放时把原因告诉用户。
+	y.playability = map[string]any{"status": "LOGIN_REQUIRED", "reason": "请登录"}
+	if _, err := ResolveYouTube(t.Context(), youtubeSong, 1080); err == nil || !strings.Contains(err.Error(), "请登录") {
 		t.Errorf("得到 %v", err)
 	}
+}
+
+// 部分访客只能读取媒体开头，不能把这样的地址交给播放器。
+func TestYouTubeReplacesRestrictedVisitors(t *testing.T) {
+	y := newYouTube(t, "a", "b", "c", "d", "e", "f")
+	resolve := func(want string) {
+		t.Helper()
+		y.queried = nil
+		media, err := ResolveYouTube(t.Context(), youtubeSong, 1080)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(y.queried, ""); got != want || !strings.HasSuffix(media.AudioURL, "="+want[len(want)-1:]) {
+			t.Errorf("依次用了访客 %s，应为 %s；音轨地址 %s", got, want, media.AudioURL)
+		}
+	}
+	y.restricted["a"] = true
+	resolve("ab")
+	resolve("b") // 可用的访客继续使用
+	y.restricted["b"] = true
+	resolve("bc")
+
+	for _, visitor := range []string{"c", "d", "e"} {
+		y.restricted[visitor] = true
+	}
+	y.queried = nil
+	if media, err := ResolveYouTube(t.Context(), youtubeSong, 1080); err != errRestricted || strings.Join(y.queried, "") != "cde" {
+		t.Errorf("依次用了访客 %v，得到 %+v，%v", y.queried, media, err)
+	}
+	resolve("f") // 受限的访客不留给下一次
 }
 
 // 设备直连时，写明格式的地址连同签名参数原样交给设备，也不发起请求。
@@ -379,7 +448,7 @@ func TestResolveDirect(t *testing.T) {
 	}
 }
 
-// 公开视频要能读到文件中段和末尾。YouTube 会让一部分访客只能读开头约 1 分钟，抽到时本测试返回 403。
+// 公开视频要能读到文件中段和末尾。
 func TestNetworkYouTube(t *testing.T) {
 	if os.Getenv("KARAMAS_NETWORK_TEST") == "" {
 		t.Skip("需要访问 YouTube，设置 KARAMAS_NETWORK_TEST=1 时运行")

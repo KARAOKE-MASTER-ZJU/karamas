@@ -11,8 +11,10 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"karamas/core/log"
 	"karamas/core/media/hls"
 	"karamas/core/model"
 	"karamas/core/upstream"
@@ -27,9 +29,19 @@ const (
 	// 因此这个客户端失败时直接报错，不换用其他客户端。
 	youtubeClientID      = "101"
 	youtubeClientVersion = "1.02"
+
+	// 约两成访客只能读取媒体开头，抽中时换访客重取。
+	visitorAttempts = 3
 )
 
-var errYouTubeTimeout = errors.New("YouTube 取源超时")
+var (
+	errYouTubeTimeout = errors.New("YouTube 取源超时")
+	errRestricted     = errors.New("YouTube 只允许读取视频开头，请稍后重试")
+
+	logger = log.New("YOUTUBE")
+	// lastVisitor 上次取源成功的访客，留给下一次使用。
+	lastVisitor atomic.Pointer[visitor]
+)
 
 // parseHTTP 解析 HTTP(S) 地址，返回小写的主机名；其他地址返回 nil。
 func parseHTTP(raw string) (u *url.URL, host string) {
@@ -86,6 +98,7 @@ type youtubeFormat struct {
 	Height     int           `json:"height"`
 	InitRange  *youtubeRange `json:"initRange"`
 	IndexRange *youtubeRange `json:"indexRange"`
+	Size       int64         `json:"contentLength,string"`
 	DRM        []string      `json:"drmFamilies"`
 }
 
@@ -105,6 +118,25 @@ func (f *youtubeFormat) track() *hls.Track {
 	_, codecs, _ := strings.Cut(f.MIME, `codecs="`)
 	track, _ := hls.NewTrack(f.URL, strings.TrimSuffix(codecs, `"`), f.Bitrate, f.InitRange.String(), f.IndexRange.String())
 	return track
+}
+
+// checkTail 试读最后一个字节，确认访客能读到媒体末尾。
+// 只识别被拒绝的情况，其他错误留给播放时处理，那里有重试。
+func (f *youtubeFormat) checkTail(ctx context.Context) error {
+	if f.Size == 0 {
+		return nil
+	}
+	_, err := upstream.FetchRange(ctx, f.URL, upstream.Range{Start: f.Size - 1, End: f.Size}, f.Size)
+	if status, ok := errors.AsType[*upstream.StatusError](err); ok && status.Code == http.StatusForbidden {
+		return errRestricted
+	}
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if err != nil {
+		logger.Warnf("试读音轨末尾失败：%v", err)
+	}
+	return nil
 }
 
 // chooseFormats 选取不高于 maxHeight 的 H.264 视频轨和码率最高的 AAC 音频轨。
@@ -154,12 +186,31 @@ func ResolveYouTube(ctx context.Context, song string, maxHeight int) (*YouTubeMe
 	}
 	ctx, cancel := context.WithTimeoutCause(ctx, youtubeTimeout, errYouTubeTimeout)
 	defer cancel()
-	reply, err := requestYouTube(ctx, id)
-	if err != nil {
-		if context.Cause(ctx) == errYouTubeTimeout {
-			err = errYouTubeTimeout
+	for attempt := 1; ; attempt++ {
+		media, err := resolveOnce(ctx, id, maxHeight)
+		switch {
+		case context.Cause(ctx) == errYouTubeTimeout:
+			return nil, errYouTubeTimeout
+		case err != errRestricted || attempt == visitorAttempts:
+			return media, err
 		}
-		return nil, err
+		logger.Warnf("访客受限，只能读取媒体开头，换访客重取（%d/%d）：video=%s", attempt, visitorAttempts-1, id)
+	}
+}
+
+// resolveOnce 用一个访客取源，访客受限时返回 errRestricted。
+func resolveOnce(ctx context.Context, id string, maxHeight int) (*YouTubeMedia, error) {
+	// 先取走，成功后再放回，失败的访客不会留给下一次。
+	v := lastVisitor.Swap(nil)
+	if v == nil {
+		var err error
+		if v, err = newVisitor(ctx); err != nil {
+			return nil, fmt.Errorf("连接 YouTube 失败：%w", err)
+		}
+	}
+	reply, err := v.player(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("查询 YouTube 视频失败：%w", err)
 	}
 	if reply.Playability.Status != "OK" || reply.Streaming == nil {
 		return nil, fmt.Errorf("YouTube 视频无法播放：%s（%s）", cmp.Or(reply.Playability.Reason, "没有说明原因"), reply.Playability.Status)
@@ -168,6 +219,10 @@ func ResolveYouTube(ctx context.Context, song string, maxHeight int) (*YouTubeMe
 	if err != nil {
 		return nil, err
 	}
+	if err := audio.checkTail(ctx); err != nil {
+		return nil, err
+	}
+	lastVisitor.Store(v)
 	media := &YouTubeMedia{Quality: model.P720, VideoURL: video.URL, AudioURL: audio.URL}
 	if video.Height > 720 {
 		media.Quality = model.P1080
@@ -181,18 +236,6 @@ func ResolveYouTube(ctx context.Context, song string, maxHeight int) (*YouTubeMe
 
 // visitor YouTube 分配的匿名访客标识和地区，没有它时请求会被当作机器人拒绝。
 type visitor struct{ id, language, region string }
-
-func requestYouTube(ctx context.Context, id string) (*youtubeReply, error) {
-	v, err := newVisitor(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("连接 YouTube 失败：%w", err)
-	}
-	reply, err := v.player(ctx, id)
-	if err != nil {
-		return nil, fmt.Errorf("查询 YouTube 视频失败：%w", err)
-	}
-	return reply, nil
-}
 
 func newVisitor(ctx context.Context) (*visitor, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, youtubeOrigin+"/sw.js_data", nil)
