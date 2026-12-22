@@ -25,6 +25,9 @@ class KaramasPlugin : MyGoPlugin {
     private val main = Handler(Looper.getMainLooper())
     private var multicastLock: WifiManager.MulticastLock? = null
 
+    // 等待权限或前台服务结果的调用。页面关闭后系统可能不再回复，由 activityEnded 结束。
+    private val waiting = mutableSetOf<PluginReply>()
+
     private val backCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = PluginHost.emit(ID, "back")
     }
@@ -60,6 +63,8 @@ class KaramasPlugin : MyGoPlugin {
         // 系统重建页面时保留会话，用户关闭页面时才结束。
         if (activity.isChangingConfigurations) return
         routing.stop()
+        waiting.forEach { it.failure(pageClosed()) }
+        waiting.clear()
         context.stopService(Intent(context, CastingService::class.java))
         PluginHost.emit(ID, "closed")
     }
@@ -109,7 +114,7 @@ class KaramasPlugin : MyGoPlugin {
         }
     }
 
-    private fun activity(): Activity = PluginHost.activity ?: throw failure("页面已关闭，操作已取消，请重试。")
+    private fun activity(): Activity = PluginHost.activity ?: throw pageClosed()
 
     // Android 17 起，访问局域网需要用户授权。
     private fun ensureAccess(reply: PluginReply) {
@@ -117,7 +122,9 @@ class KaramasPlugin : MyGoPlugin {
             reply.success(routing.defaultNetwork())
             return
         }
+        waiting += reply
         PluginHost.requestPermissions(arrayOf(LOCAL_NETWORK)) { granted ->
+            waiting -= reply
             if (granted) reply.success(routing.defaultNetwork())
             else reply.failure(PluginFailure("LOCAL_NETWORK_DENIED", "请允许访问本地网络，才能搜索和连接投屏设备。"))
         }
@@ -149,6 +156,7 @@ class KaramasPlugin : MyGoPlugin {
 
     private fun startCasting(roomId: String, reply: PluginReply) {
         val activity = activity()
+        waiting += reply
         // 通知权限是可选的，只在用户没有拒绝过时询问；拒绝后照常启动前台服务。
         if (Build.VERSION.SDK_INT >= 33 &&
             activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
@@ -161,8 +169,11 @@ class KaramasPlugin : MyGoPlugin {
     }
 
     private fun startService(roomId: String, reply: PluginReply) {
+        // 询问权限期间页面已关闭。
+        if (reply !in waiting) return
         val receiver = object : ResultReceiver(main) {
             override fun onReceiveResult(code: Int, data: Bundle?) {
+                waiting -= reply
                 if (code == 0) reply.success(null)
                 else reply.failure(failure(data?.getString("error") ?: "无法启动后台投屏服务"))
             }
@@ -174,6 +185,7 @@ class KaramasPlugin : MyGoPlugin {
                     .putExtra(CastingService.EXTRA_RESULT, receiver),
             )
         } catch (error: Exception) {
+            waiting -= reply
             reply.failure(failure("无法启动后台投屏服务：${error.message}"))
         }
     }
@@ -186,6 +198,8 @@ class KaramasPlugin : MyGoPlugin {
 }
 
 internal fun failure(message: String) = PluginFailure("Karamas", message)
+
+private fun pageClosed() = failure("页面已关闭，操作已取消，请重试。")
 
 // 播放文档所在的窗口最先创建，一直保留到应用退出。
 private fun document(): WebWindow =
