@@ -2,27 +2,31 @@
 
 ## 工程结构
 
-`app/` 是完整的 Tauri 应用，包含前端源码、原生接入、依赖和构建配置；`karamas_core/` 是独立的 Rust 核心库。
+应用由 Go 核心、[MyGO](https://github.com/egoist/mygo) 外壳和 Vue 前端组成，编译成单个程序。
 
 ```text
+core/                    # 投屏核心，不依赖 MyGO
 app/
 ├── src/                 # Vue 前端
-├── src-tauri/           # Tauri 命令、平台接入和原生工程
+├── src-mygo/            # MyGO 外壳：窗口、页面命令和平台接入
 ├── public/              # 前端静态资源
-├── scripts/             # 应用构建脚本
-├── package.json         # 应用依赖和命令
+├── scripts/             # 版本和发布脚本
+├── mygo.config.ts       # 应用信息和打包配置
+├── package.json         # 应用版本、前端依赖和命令
 └── vite.config.ts       # 前端构建配置
-karamas_core/            # 独立投屏核心
-Cargo.toml               # Rust 工作区
+go.mod                   # Go 模块，包含 core 和 app/src-mygo
 package.json             # 根目录命令入口和格式化工具
-pnpm-workspace.yaml      # pnpm 工作区
+karamas_core/            # Rust 版核心库
+app/src-tauri/           # Rust 版 Tauri 外壳
 ```
 
-下文命令均在仓库根目录执行。前端构建产物位于 `app/dist/`，Rust 构建产物位于 `target/`。
+`karamas_core/` 和 `app/src-tauri/` 供对照 Rust 版的行为，不参与构建和检查，不要修改。
+
+下文命令均在仓库根目录执行。前端构建产物位于 `app/dist/`，安装包位于 `app/build/<系统>-<架构>/`。
 
 ## 开发约定
 
-Tauri 命令层只负责调用转发，投屏逻辑放在 `karamas_core` 中。应用层架构见[应用层架构说明](app/DEVELOP.md)，核心库运行架构见[核心库架构说明](karamas_core/DEVELOP.md)。
+外壳只负责转发页面命令和接入平台能力，投屏逻辑放在 `core/` 中。应用层架构见[应用层架构说明](app/DEVELOP.md)，各个核心包的职责见包注释，可用 `go doc ./core/engine` 等命令查看。
 
 前端使用 Vue 3 和 Vue Router，TypeScript 开启严格模式。源码内部导入统一使用 `@/`；导入源码目录外的文件时使用相对路径。
 
@@ -30,34 +34,55 @@ Tauri 命令层只负责调用转发，投屏逻辑放在 `karamas_core` 中。�
 
 ## 本地运行
 
-安装 Node.js 24 或更高版本、pnpm 11、支持 Rust 2024 edition 的工具链（CI 使用 1.98.1），并按 [Tauri 环境准备文档](https://v2.tauri.app/start/prerequisites/)安装对应平台的工具链。在 Windows 上编译 x86 或 ARM64 目标时，还需安装 LLVM 并配置 `LIBCLANG_PATH` 供 `rquickjs` 生成绑定。
+安装以下工具：
 
-在仓库根目录安装依赖并启动桌面应用：
+- Go 1.27.3 或更高版本。
+- Node.js 24 或更高版本、pnpm 11。
+- Linux 需要 GTK 4.14 和 WebKitGTK 6.0，Debian 13、Ubuntu 24.04 及更高版本可运行 `sudo apt install libwebkitgtk-6.0-4` 安装。
+- Windows 10 需要 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)，Windows 11 已自带。
+
+安装依赖并启动桌面应用：
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm tauri dev
+pnpm mygo dev
 ```
+
+修改 Go 代码后应用自动重新编译并重启。`pnpm mygo doctor` 可检查本机环境。
 
 ## 开发与检查
 
-| 命令                               | 用途                                          |
-| ---------------------------------- | --------------------------------------------- |
-| `pnpm dev`                         | 启动前端开发服务器                            |
-| `pnpm tauri dev`                   | 启动桌面应用调试                              |
-| `pnpm tauri build`                 | 构建桌面安装包                                |
-| `pnpm check:all`                   | 运行前端 lint、格式、类型检查及 Rust 格式检查 |
-| `pnpm fix:all`                     | 自动修复前端 lint、格式及 Rust 格式           |
-| `pnpm build`                       | 类型检查并构建前端                            |
-| `cargo check --workspace`          | 检查 Rust 工作区编译                          |
-| `cargo test -p karamas_core --lib` | 运行核心库测试                                |
-| `cargo test -p karamas --lib`      | 运行应用层测试                                |
+| 命令                  | 用途                                        |
+| --------------------- | ------------------------------------------- |
+| `pnpm dev`            | 启动前端开发服务器                          |
+| `pnpm mygo dev`       | 启动桌面应用调试                            |
+| `pnpm mygo build`     | 构建当前系统的安装包                        |
+| `pnpm check:all`      | 运行前端 lint、格式、类型检查及 Go 格式检查 |
+| `pnpm fix:all`        | 自动修复前端 lint、格式及 Go 格式           |
+| `pnpm build`          | 类型检查并构建前端                          |
+| `go vet ./...`        | 检查 Go 代码                                |
+| `go test -race ./...` | 运行 Go 测试，需要 C 编译器                 |
 
-浏览器预览用于检查界面，投屏和登录需通过 Tauri 应用调试。
+浏览器预览用于检查界面，投屏和登录需在应用中调试。
 
-提交前自动运行 `pnpm format:check`，提醒遗漏的格式问题。本地可运行 `pnpm check:all` 检查 lint、格式和类型，Rust 编译和测试需另外运行表中的对应命令。完整检查由 CI 执行。
+桌面端编译不依赖 C 编译器，任何系统都能检查其他平台的代码：
 
-CI 配置见 [GitHub Actions 工作流](.github/workflows/ci.yml)。
+```sh
+GOOS=windows go vet ./...
+GOOS=darwin go vet ./...
+```
+
+提交前自动运行 `pnpm format:check`，提醒遗漏的格式问题。完整检查由 [CI](.github/workflows/ci.yml) 执行。
+
+### 构建其他平台的安装包
+
+用 `-platform` 指定目标，多个目标以逗号分隔：
+
+```sh
+pnpm mygo build -platform windows/amd64,linux/arm64
+```
+
+在 macOS 或 Linux 上制作 Windows 安装器需先安装 NSIS（`brew install makensis` 或 `sudo apt install nsis`）。macOS 应用的签名和 DMG 只能在 macOS 上制作。
 
 ## 发布
 
@@ -65,48 +90,35 @@ CI 配置见 [GitHub Actions 工作流](.github/workflows/ci.yml)。
 
 ## 日志
 
-在设置页调整日志记录级别，通过“运行日志”查看和导出当前记录。历史文件保存在 Tauri 的 `app_log_dir`，Rust panic 另写入 `panics.log`。
+在设置页调整日志记录级别，通过“运行日志”查看和导出当前记录。程序崩溃时另写入同一目录的 `panics.log`。历史文件的位置：
+
+| 系统    | 目录                                             |
+| ------- | ------------------------------------------------ |
+| Windows | `%LOCALAPPDATA%\zju.idol.karamas\logs`           |
+| macOS   | `~/Library/Logs/zju.idol.karamas`                |
+| Linux   | `~/.local/share/zju.idol.karamas/logs`           |
+| Android | 应用私有目录，用“运行日志”页的保存或分享功能导出 |
 
 调试 DLNA 兼容性时，可在应用的“设置 → 诊断测试”中查看设备信息、测试播放控制和服务参数，并检查实际请求与响应。自动测试会控制实际设备，结束时停止播放。
 
-## 移动端开发
+## Android 开发
 
-### Android 构建
+安装 Android Studio、JDK 17 或更高版本、Android SDK 36 和 NDK。使用自定义路径或特定版本时，可通过 `ANDROID_HOME`、`ANDROID_NDK_HOME`、`JAVA_HOME` 指定。
 
-Android 原生工程保存在 `app/src-tauri/gen/android`，与应用源码一起维护。修改原生代码后不要重新运行 `android init`，以免覆盖接入代码。
-
-安装 Android Studio、JDK 21 或更高版本、Android SDK 37 和 NDK，并安装对应架构的 Rust 编译目标（例如 `rustup target add aarch64-linux-android`）。`rquickjs` 在 Android 上需要 `bindgen`，Linux 需安装 `libclang-dev`，Windows 需安装 LLVM 并设置 `LIBCLANG_PATH`。
-
-通过 `pnpm android` 启动构建（不要直接运行 `pnpm tauri android`），脚本会自动查找默认路径下的 SDK、最新 NDK 并注入 `bindgen` 所需的头文件路径。使用自定义路径或特定版本时，可通过 `ANDROID_HOME`、`NDK_HOME`、`JAVA_HOME` 覆盖；macOS 上未设置 `JAVA_HOME` 时会自动尝试使用 Android Studio 自带的 JDK。
-
-启动开发或构建 arm64 调试 APK：
+连接设备或启动模拟器后运行开发版，它与正式版可同时安装：
 
 ```sh
-pnpm android dev
-pnpm android build --debug --target aarch64 --apk
+pnpm mygo dev -platform android
 ```
 
-首次构建需要下载 Gradle 和 Maven 依赖。APK 输出到 `app/src-tauri/gen/android/app/build/outputs/apk/`，具体路径见构建输出。单独构建的调试 APK 可用 `adb install -r <APK 路径>` 安装。
-
-构建 arm64 release APK：
+构建 arm64 APK：
 
 ```sh
-pnpm android build --target aarch64 --apk
+pnpm mygo build -platform android/arm64
 ```
 
-GitHub 发布的 APK 启用 `.so` 压缩，本地构建默认不压缩。本地构建压缩版 APK：
+首次构建需要下载 Gradle 和 Maven 依赖，APK 输出到 `app/build/android/`。本地构建使用调试密钥签名，不能覆盖安装已发布的版本；正式签名见[发布说明](docs/RELEASE.md#android必填)。
 
-```sh
-ORG_GRADLE_PROJECT_karamasCompressNativeLibs=true pnpm android build --target aarch64 --apk
-```
+原生代码位于 `app/src-mygo/android/kotlin/`，权限和服务在同目录上一级的 `mygo-plugin.json` 中声明。Gradle 工程由 MyGO 生成到 `app/.mygo/android/`，每次构建都会覆盖，不要在其中修改。
 
-本地 release APK 需签名后安装；GitHub 发布工作流使用[发布说明中的 Android Secrets](docs/RELEASE.md#android必填)完成签名。
-
-### iOS
-
-在 macOS 上准备好 iOS 工具链后，运行：
-
-```sh
-pnpm tauri ios init
-pnpm tauri ios dev
-```
+只检查 Android 目标的 Go 代码时，用 NDK 的编译器运行 `go vet`，命令见 [CI](.github/workflows/ci.yml) 的 `android` 任务。
