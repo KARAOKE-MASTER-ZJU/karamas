@@ -9,6 +9,7 @@ import (
 
 	"karamas/core/log"
 	"karamas/core/media/virtualfile"
+	"karamas/core/parallel"
 	"karamas/core/upstream"
 )
 
@@ -17,7 +18,7 @@ const (
 	// Capacity 一首歌最多占用的磁盘空间。
 	Capacity = 256 << 20
 	// 同时进行的上游下载数。
-	parallel = 4
+	downloads = 4
 )
 
 // ErrClosed 歌曲已切换，缓存随之作废。
@@ -99,7 +100,7 @@ func newSong(sources []virtualfile.Source, referer string, size int64, limit int
 		referer:    referer,
 		blockBytes: size,
 		limit:      limit,
-		slots:      make(chan struct{}, parallel),
+		slots:      make(chan struct{}, downloads),
 		file:       file,
 		blocks:     make(map[key]*block),
 	}
@@ -204,32 +205,12 @@ func (s *Song) Warm(ctx context.Context, parts []virtualfile.Part) error {
 	})
 }
 
-// each 依次为各块启动 f，同时运行的数量不超过下载并发数和缓存容量，任一失败即取消其余。
+// each 依次处理各块，同时占用的数量不超过缓存容量。
 func (s *Song) each(ctx context.Context, keys []key, f func(context.Context, key) error) error {
-	if len(keys) == 0 {
-		return context.Cause(ctx)
-	}
 	if len(keys) == 1 {
 		return f(ctx, keys[0])
 	}
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	limit := make(chan struct{}, min(parallel, s.limit))
-	var wg sync.WaitGroup
-	for _, k := range keys {
-		limit <- struct{}{}
-		if ctx.Err() != nil {
-			break
-		}
-		wg.Go(func() {
-			defer func() { <-limit }()
-			if err := f(ctx, k); err != nil {
-				cancel(err)
-			}
-		})
-	}
-	wg.Wait()
-	return context.Cause(ctx)
+	return parallel.Each(ctx, min(downloads, s.limit), len(keys), func(ctx context.Context, i int) error { return f(ctx, keys[i]) })
 }
 
 // acquire 等待块下载完成并占用它，用完后须调用 release。
