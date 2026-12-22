@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"karamas/core/media/cache"
+	"karamas/core/parallel"
 	"karamas/core/upstream"
 )
 
@@ -119,8 +120,14 @@ func (d *TSDelay) rewrite(data []byte) error {
 	return nil
 }
 
-// Read 从缓存读取并改写一段数据，用法与 cache.Song 的单段读取相同。
-func (d *TSDelay) Read(ctx context.Context, song *cache.Song, span cache.Span) error {
+// Read 从缓存读取并改写各段数据，用法与 cache.Song 的 Read 相同。
+func (d *TSDelay) Read(ctx context.Context, song *cache.Song, spans ...cache.Span) error {
+	return parallel.Each(ctx, len(spans), len(spans), func(ctx context.Context, i int) error {
+		return d.read(ctx, song, spans[i])
+	})
+}
+
+func (d *TSDelay) read(ctx context.Context, song *cache.Song, span cache.Span) error {
 	if err := d.checkSource(ctx, song, span.Source); err != nil {
 		return err
 	}

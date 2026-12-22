@@ -177,13 +177,16 @@ func TestPartialReadsMatchFullOutput(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var got []byte
+			got := make([]byte, r.Len())
+			var spans []cache.Span
+			rest := got
 			for _, part := range parts {
-				data := make([]byte, part.Range.Len())
-				if err := d.Read(t.Context(), song, cache.Span{Source: part.Source, Offset: part.Range.Start, Data: data}); err != nil {
-					t.Fatal(err)
-				}
-				got = append(got, data...)
+				n := part.Range.Len()
+				spans = append(spans, cache.Span{Source: part.Source, Offset: part.Range.Start, Data: rest[:n]})
+				rest = rest[n:]
+			}
+			if err := d.Read(t.Context(), song, spans...); err != nil {
+				t.Fatal(err)
 			}
 			if !bytes.Equal(got, full[r.Start:r.End]) {
 				t.Errorf("%d ms，%d-%d 的内容与完整改写不一致", milliseconds, r.Start, r.End)

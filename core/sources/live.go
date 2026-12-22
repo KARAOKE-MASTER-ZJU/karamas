@@ -1,10 +1,9 @@
 package sources
 
 import (
+	"cmp"
 	"context"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"net/url"
 	"path"
@@ -111,10 +110,10 @@ func liveSource(page *url.URL, config map[string]any) (*live.Source, error) {
 	keys, _ := config["keys"].(map[string]any)
 	for id, value := range keys {
 		text, _ := value.(string)
-		kid, err1 := parseKey(id)
-		key, err2 := parseKey(text)
-		if err1 != nil || err2 != nil {
-			return nil, upstream.Invalid("直播密钥格式无效")
+		kid, err1 := live.ParseKey(id)
+		key, err2 := live.ParseKey(text)
+		if err := cmp.Or(err1, err2); err != nil {
+			return nil, err
 		}
 		source.Keys[kid] = key
 	}
@@ -197,13 +196,4 @@ func findConfig(value any) map[string]any {
 		}
 	}
 	return nil
-}
-
-func parseKey(text string) (key live.Key, err error) {
-	data, err := hex.DecodeString(strings.ReplaceAll(text, "-", ""))
-	if err != nil || len(data) != len(key) {
-		return key, fmt.Errorf("密钥长度应为 %d 字节", len(key))
-	}
-	copy(key[:], data)
-	return key, nil
 }
