@@ -160,13 +160,9 @@ func (l *load) run(ctx context.Context) error {
 func (l *load) prepare(ctx context.Context, current *session.Session) (*source, error) {
 	direct := l.mode.Direct()
 	if direct && !current.HLSDirect {
-		// 代理模式取源时再判断是否为直播，避免重复请求普通链接。
-		live, err := current.DetectLive(ctx)
-		if err != nil {
-			return nil, l.failure("识别媒体", err)
-		}
-		if !live {
-			return l.prepareDirect(ctx, current)
+		media, err := l.prepareDirect(ctx, current)
+		if !errors.Is(err, sources.ErrLivePage) {
+			return media, err
 		}
 		direct = false
 	}
@@ -194,7 +190,12 @@ func (l *load) prepare(ctx context.Context, current *session.Session) (*source, 
 }
 
 func (l *load) prepareDirect(ctx context.Context, current *session.Session) (*source, error) {
+	ctx, cancel := current.Bind(ctx)
+	defer cancel()
 	media, err := sources.ResolveDirect(ctx, l.song, current.Preferred, l.mode)
+	if current.Stopped() {
+		return nil, errSuperseded
+	}
 	if err != nil {
 		return nil, err
 	}

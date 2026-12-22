@@ -12,7 +12,6 @@ import (
 
 	"karamas/core/media/virtualfile"
 	"karamas/core/model"
-	"karamas/core/sources"
 )
 
 // ErrStopped 歌曲已切换或投屏已结束，会话随之失效。
@@ -33,9 +32,7 @@ type Session struct {
 	preparing *preparation
 	media     Media
 	choice    *model.Choice
-	// live 歌曲地址是不是直播网页，nil 表示尚未识别。
-	live     *bool
-	stopWarm context.CancelFunc
+	stopWarm  context.CancelFunc
 }
 
 type preparation struct {
@@ -133,35 +130,8 @@ func (s *Session) prepared() Media {
 	return s.media
 }
 
-// DetectLive 识别歌曲是否为直播网页，识别成功后不再重复请求。
-func (s *Session) DetectLive(ctx context.Context) (bool, error) {
-	s.mu.Lock()
-	known := s.live
-	s.mu.Unlock()
-	if known != nil {
-		return *known, nil
-	}
-	ctx, cancel := s.Bind(ctx)
-	defer cancel()
-	source, err := sources.ResolveLive(ctx, s.Song)
-	if err != nil {
-		if s.Stopped() {
-			return false, ErrStopped
-		}
-		return false, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.live = new(source != nil)
-	return *s.live, nil
-}
-
-// Live 报告是否已识别为直播。
-func (s *Session) Live() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.live != nil && *s.live || isLive(s.media)
-}
+// Live 报告准备好的媒体是否为直播。
+func (s *Session) Live() bool { return isLive(s.prepared()) }
 
 // Choice 返回实际使用的清晰度和取源方式，准备完成前为请求的偏好。
 func (s *Session) Choice() model.Choice {

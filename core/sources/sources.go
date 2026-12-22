@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -74,8 +75,11 @@ func directVOD(vod *hls.VOD) *DirectMedia {
 	}
 }
 
+// ErrLivePage 歌曲是直播网页，设备不能直接读取，要由本机解析并转发。
+var ErrLivePage = errors.New("直播网页需要经本机转发")
+
 // ResolveDirect 取得设备可以自行读取的地址，覆盖通用链接、A 站、B 站和 YouTube。
-// mode 不允许可用格式时返回带设置提示的错误。
+// mode 不允许可用格式时返回带设置提示的错误，直播网页返回 ErrLivePage。
 func ResolveDirect(ctx context.Context, song string, preferred model.Choice, mode model.Mode) (*DirectMedia, error) {
 	unavailable := &model.UnavailableError{Mode: mode}
 	allowsHLS := slices.Contains(mode.Formats(), model.HLS)
@@ -117,7 +121,9 @@ func ResolveDirect(ctx context.Context, song string, preferred model.Choice, mod
 	media, err := ResolveHTTP(ctx, song, preferred.Quality)
 	switch {
 	case err != nil:
-		return nil, err
+		return nil, fmt.Errorf("识别媒体失败：%w", err)
+	case media.LivePage:
+		return nil, ErrLivePage
 	case media.VOD != nil && !allowsHLS:
 		return nil, unavailable
 	case media.VOD != nil:

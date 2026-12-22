@@ -161,12 +161,18 @@ func TestLivePageConfigSpansChunks(t *testing.T) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		io.WriteString(w, html.String())
 	})
-	source, err := ResolveLive(t.Context(), "https://page.example/old")
+	media, err := ResolveHTTP(t.Context(), "https://page.example/old", model.P720)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if source.Manifest.String() != "https://moved.example/live.m3u8?a=1&b=2" || source.Referer != "https://moved.example/" {
+	if source := media.Live; source.Manifest.String() != "https://moved.example/live.m3u8?a=1&b=2" || source.Referer != "https://moved.example/" {
 		t.Errorf("得到 %s，来源页 %s", source.Manifest, source.Referer)
+	}
+	// 设备读不了网页，直连模式也要交给本机解析，与地址后缀无关。
+	for _, song := range []string{"https://page.example/old", "https://page.example/room.m3u8"} {
+		if media, err := ResolveDirect(t.Context(), song, model.Choice{Quality: model.P720}, model.DirectMode(true)); err != ErrLivePage {
+			t.Errorf("%s：得到 %+v，%v", song, media, err)
+		}
 	}
 }
 

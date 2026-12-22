@@ -34,7 +34,9 @@ type HTTPMedia struct {
 	// Size FLV 文件大小，未知时为 0。
 	Size int64
 	Live *live.Source
-	VOD  *hls.VOD
+	// LivePage 直播源来自网页的播放配置，原地址不能直接交给设备。
+	LivePage bool
+	VOD      *hls.VOD
 }
 
 // Container 通用链接的封装格式。
@@ -69,41 +71,6 @@ type playlist struct {
 	referer string
 }
 
-// open 请求页面或媒体，返回响应、去掉参数的内容类型和请求使用的来源页。关闭响应体时结束请求。
-func open(ctx context.Context, u *url.URL, userAgent string) (*http.Response, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		cancel()
-		return nil, "", upstream.Invalid("媒体地址无效")
-	}
-	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Referer", upstream.Origin(u))
-	req.Header.Set("Accept-Encoding", "identity")
-	resp, err := upstream.Client.Do(req)
-	if err != nil {
-		cancel()
-		return nil, "", upstream.StripURL(err)
-	}
-	resp.Body = &cancelBody{resp.Body, cancel}
-	contentType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	return resp, contentType, nil
-}
-
-type cancelBody struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
-func (b *cancelBody) Close() error {
-	defer b.cancel()
-	return b.ReadCloser.Close()
-}
-
-func isHTML(contentType string) bool {
-	return contentType == "text/html" || contentType == "application/xhtml+xml"
-}
-
 // probe 按响应内容识别链接，media 和 list 只有一个有值。只读识别所需的数据头，直播和大文件都不等待完整下载。
 func probe(ctx context.Context, song string) (media *HTTPMedia, list *playlist, err error) {
 	u, err := url.Parse(song)
@@ -113,15 +80,25 @@ func probe(ctx context.Context, song string) (media *HTTPMedia, list *playlist, 
 	if u, err = upstream.ResolveURL(u, song); err != nil {
 		return nil, nil, err
 	}
-	resp, contentType, err := open(ctx, u, upstream.UserAgent(song))
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, upstream.Invalid("媒体地址无效")
+	}
+	req.Header.Set("User-Agent", upstream.UserAgent(song))
+	req.Header.Set("Referer", upstream.Origin(u))
+	req.Header.Set("Accept-Encoding", "identity")
+	resp, err := upstream.Client.Do(req)
+	if err != nil {
+		return nil, nil, upstream.StripURL(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		return nil, nil, &upstream.StatusError{Action: "读取媒体失败", Code: resp.StatusCode}
 	}
-	if isHTML(contentType) {
+	contentType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if contentType == "text/html" || contentType == "application/xhtml+xml" {
 		body, err := upstream.ReadBody(resp.Body, maxPageBytes)
 		if err != nil {
 			return nil, nil, err
@@ -130,7 +107,7 @@ func probe(ctx context.Context, song string) (media *HTTPMedia, list *playlist, 
 		if err != nil {
 			return nil, nil, err
 		}
-		return &HTTPMedia{Live: source}, nil, nil
+		return &HTTPMedia{Live: source, LivePage: true}, nil, nil
 	}
 
 	body := bufio.NewReader(resp.Body)
@@ -170,7 +147,7 @@ func fetchPlaylist(ctx context.Context, u *url.URL, referer string) (*playlist, 
 	return &playlist{effective, text, referer}, nil
 }
 
-// ResolveHTTP 识别通用 HTTP 链接，不依赖扩展名判断直播和清单。
+// ResolveHTTP 识别通用 HTTP 链接，不依赖扩展名判断直播和清单，直播网页也在这里识别。
 func ResolveHTTP(ctx context.Context, song string, quality model.Quality) (*HTTPMedia, error) {
 	media, list, err := probe(ctx, song)
 	if err != nil || list == nil {

@@ -2,11 +2,9 @@ package sources
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"maps"
 	"net/url"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,41 +13,6 @@ import (
 	"karamas/core/media/live"
 	"karamas/core/upstream"
 )
-
-// 明确标明格式的媒体直链，不需要当作网页探测。
-var mediaExtensions = []string{
-	".mp4", ".m4v", ".mkv", ".webm", ".mov", ".flv", ".mp3", ".m4a", ".aac", ".ogg", ".wav", ".m3u8", ".mpd", ".ts", ".m4s",
-}
-
-// ResolveLive 识别直播网页；不是直播页时返回 nil。明确标明格式的媒体直链不会发起请求。
-func ResolveLive(ctx context.Context, song string) (*live.Source, error) {
-	page, err := url.Parse(song)
-	if err != nil || page.Scheme != "http" && page.Scheme != "https" || SupportsSplitTracks(song) {
-		return nil, nil
-	}
-	if video, err := ParseAcFun(song); video != nil || err != nil {
-		return nil, err
-	}
-	if slices.Contains(mediaExtensions, strings.ToLower(path.Ext(page.EscapedPath()))) {
-		return nil, nil
-	}
-	resp, contentType, err := open(ctx, page, "Mozilla/5.0")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if !isHTML(contentType) {
-		return nil, nil
-	}
-	if resp.StatusCode/100 != 2 {
-		return nil, &upstream.StatusError{Action: "读取直播页面失败", Code: resp.StatusCode}
-	}
-	body, err := upstream.ReadBody(resp.Body, maxPageBytes)
-	if err != nil {
-		return nil, err
-	}
-	return parseLivePage(resp.Request.URL, body)
-}
 
 // parseLivePage 从页面的播放配置取得直播源。相对地址以重定向后的页面为基准，支持换域名和房间路径。
 func parseLivePage(page *url.URL, body []byte) (*live.Source, error) {
