@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"karamas/core/config"
+	"karamas/core/lan"
 )
 
 // Client 媒体请求共用的客户端。只限制建连时间，单次请求的期限由 ctx 决定，避免截断长视频。
@@ -23,7 +24,7 @@ var Client = &http.Client{Transport: NewTransport(config.ProxyConnectTimeout, 90
 func NewTransport(connect, idle time.Duration) *http.Transport {
 	return &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: connect, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:           (&net.Dialer{Timeout: connect, KeepAlive: 30 * time.Second, Control: lan.InternetControl}).DialContext,
 		TLSHandshakeTimeout:   connect,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          64,

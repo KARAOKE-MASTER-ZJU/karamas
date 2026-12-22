@@ -101,21 +101,25 @@ func Control(target netip.Addr) ControlFunc {
 		routesMu.RLock()
 		handle := pick(routes, target)
 		routesMu.RUnlock()
-		var bindErr error
-		if err := c.Control(func(fd uintptr) { bindErr = bindNetwork(fd, handle) }); err != nil {
-			return err
-		}
-		if bindErr == nil {
-			return nil
-		}
-		// 绑定失败时保留系统默认路由，例如受 VPN 限制无法指定网络。
-		if bindWarned.Swap(true) {
-			logger.Debugf("无法为 %s 指定网络 %d：%v", target, handle, bindErr)
-		} else {
-			logger.Warnf("无法为 %s 指定网络 %d，改由系统选择：%v", target, handle, bindErr)
-		}
+		return bind(c, handle, target)
+	}
+}
+
+// bind 让 socket 使用指定的系统网络。绑定失败时保留系统默认路由，例如受 VPN 限制无法指定网络。
+func bind(c syscall.RawConn, handle uint64, target netip.Addr) error {
+	var bindErr error
+	if err := c.Control(func(fd uintptr) { bindErr = bindNetwork(fd, handle) }); err != nil {
+		return err
+	}
+	if bindErr == nil {
 		return nil
 	}
+	if bindWarned.Swap(true) {
+		logger.Debugf("无法为 %s 指定网络 %d：%v", target, handle, bindErr)
+	} else {
+		logger.Warnf("无法为 %s 指定网络 %d，改由系统选择：%v", target, handle, bindErr)
+	}
+	return nil
 }
 
 func dialControl(network, address string, c syscall.RawConn) error {
