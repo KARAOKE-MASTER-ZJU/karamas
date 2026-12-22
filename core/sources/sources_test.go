@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -287,6 +288,32 @@ func TestYouTubeFormats(t *testing.T) {
 	} {
 		if _, _, err := chooseFormats(formats, 1080); err == nil {
 			t.Errorf("%s：应当报错", name)
+		}
+	}
+}
+
+// 多语言视频要播原声。配音和压缩过动态范围的版本码率可能更高，不能只比码率。
+func TestYouTubePrefersOriginalAudio(t *testing.T) {
+	audio := func(bitrate int64, xtags string, isDefault, compressed bool) youtubeFormat {
+		f := indexedFormat(140, `audio/mp4; codecs="mp4a.40.2"`, 0)
+		f.URL += "?xtags=" + url.QueryEscape(xtags)
+		f.Bitrate, f.AudioTrack.Default, f.Compressed = bitrate, isDefault, compressed
+		return f
+	}
+	const dubbed, original = "acont=dubbed:lang=de", "acont=original:lang=en-US"
+	for name, formats := range map[string][]youtubeFormat{
+		"原声优先于默认的配音": {audio(3, original, false, false), audio(5, dubbed, true, false), audio(4, dubbed, false, false)},
+		"没有原声标记时用默认": {audio(3, "lang=en", true, false), audio(5, dubbed, false, false)},
+		"不压缩的版本优先":   {audio(3, "", false, false), audio(5, "drc=1", false, true)},
+		"原声只有压缩版":    {audio(3, original+":drc=1", true, true), audio(5, dubbed, false, false)},
+		"同等条件取高码率":   {audio(3, original, true, false), audio(2, original, true, false)},
+	} {
+		for range 2 {
+			_, got, err := chooseFormats(append(formats, indexedFormat(137, `video/mp4; codecs="avc1.640028"`, 1080)), 1080)
+			if err != nil || got.Bitrate != 3 {
+				t.Errorf("%s：选中 %+v，%v", name, got, err)
+			}
+			slices.Reverse(formats)
 		}
 	}
 }

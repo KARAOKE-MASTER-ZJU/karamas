@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -100,6 +101,12 @@ type youtubeFormat struct {
 	IndexRange *youtubeRange `json:"indexRange"`
 	Size       int64         `json:"contentLength,string"`
 	DRM        []string      `json:"drmFamilies"`
+	// Compressed 压缩过动态范围的版本，与原版并列提供。
+	Compressed bool `json:"isDrc"`
+	// AudioTrack 只有多音轨视频才有。
+	AudioTrack struct {
+		Default bool `json:"audioIsDefault"`
+	} `json:"audioTrack"`
 }
 
 type youtubeRange struct {
@@ -139,7 +146,32 @@ func (f *youtubeFormat) checkTail(ctx context.Context) error {
 	return nil
 }
 
-// chooseFormats 选取不高于 maxHeight 的 H.264 视频轨和码率最高的 AAC 音频轨。
+// original 报告音轨是否为视频原声。轨道名称随界面语言变化，地址里的标记不变。
+func (f *youtubeFormat) original() bool {
+	u, err := url.Parse(f.URL)
+	return err == nil && slices.Contains(strings.Split(u.Query().Get("xtags"), ":"), "acont=original")
+}
+
+// compareAudio 依次比较原声、默认音轨、是否压缩过动态范围和码率，配音的码率可能高于原声。
+func compareAudio(a, b *youtubeFormat) int {
+	prefer := func(a, b bool) int {
+		switch {
+		case a == b:
+			return 0
+		case a:
+			return 1
+		}
+		return -1
+	}
+	return cmp.Or(
+		prefer(a.original(), b.original()),
+		prefer(a.AudioTrack.Default, b.AudioTrack.Default),
+		prefer(!a.Compressed, !b.Compressed),
+		cmp.Compare(a.Bitrate, b.Bitrate),
+	)
+}
+
+// chooseFormats 选取不高于 maxHeight 的 H.264 视频轨和最合适的 AAC 音频轨。
 func chooseFormats(formats []youtubeFormat, maxHeight int) (video, audio *youtubeFormat, err error) {
 	for i := range formats {
 		f := &formats[i]
@@ -149,7 +181,7 @@ func chooseFormats(formats []youtubeFormat, maxHeight int) (video, audio *youtub
 				video = f
 			}
 		case f.usable(`audio/mp4; codecs="mp4a.`):
-			if audio == nil || f.Bitrate > audio.Bitrate {
+			if audio == nil || compareAudio(f, audio) > 0 {
 				audio = f
 			}
 		}
