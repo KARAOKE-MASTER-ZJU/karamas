@@ -13,7 +13,6 @@ import (
 	"path"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"karamas/core/media/hls"
 	"karamas/core/media/live"
@@ -151,7 +150,7 @@ func probe(ctx context.Context, song string) (media *HTTPMedia, list *playlist, 
 		if err != nil {
 			return nil, nil, err
 		}
-		text, err := playlistText(data)
+		text, err := hls.PlaylistText(data)
 		return nil, &playlist{resp.Request.URL, text, upstream.Origin(u)}, err
 	case len(head) >= 8 && string(head[4:8]) == "ftyp":
 		return &HTTPMedia{URL: u, Container: MP4}, nil, nil
@@ -162,24 +161,9 @@ func probe(ctx context.Context, song string) (media *HTTPMedia, list *playlist, 
 	}
 }
 
-func playlistText(data []byte) (string, error) {
-	data = upstream.TrimBOM(data)
-	if !utf8.Valid(data) {
-		return "", upstream.Invalid("HLS 清单不是 UTF-8")
-	}
-	if !bytes.HasPrefix(data, []byte("#EXTM3U")) {
-		return "", upstream.Invalid("媒体源没有返回 HLS 清单")
-	}
-	return string(data), nil
-}
-
 // fetchPlaylist 下载清单，返回的地址是重定向后的。
 func fetchPlaylist(ctx context.Context, u *url.URL, referer string) (*playlist, error) {
-	effective, data, err := upstream.Fetch(ctx, u, referer, hls.MaxPlaylistBytes)
-	if err != nil {
-		return nil, err
-	}
-	text, err := playlistText(data)
+	effective, text, err := hls.FetchPlaylist(ctx, u, referer)
 	if err != nil {
 		return nil, err
 	}

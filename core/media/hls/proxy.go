@@ -1,6 +1,7 @@
 package hls
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -55,7 +56,7 @@ type Proxy struct {
 
 // NewLiveProxy 确认 root 是 HLS 清单并创建直播代理。
 func NewLiveProxy(ctx context.Context, root *url.URL, referer string) (*Proxy, error) {
-	if _, _, err := fetchPlaylist(ctx, root, referer); err != nil {
+	if _, _, err := FetchPlaylist(ctx, root, referer); err != nil {
 		return nil, err
 	}
 	return &Proxy{referer: referer, live: root, first: 1, ids: make(map[string]uint64)}, nil
@@ -85,7 +86,7 @@ func (p *Proxy) Resource(ctx context.Context, name string) (*Resource, error) {
 		return &Resource{Playlist: p.vod}, nil
 	}
 	// 相对地址以重定向后的清单地址为基准，避免 CDN 重定向后目录解析错误。
-	effective, text, err := fetchPlaylist(ctx, target, p.referer)
+	effective, text, err := FetchPlaylist(ctx, target, p.referer)
 	if err != nil {
 		return nil, err
 	}
@@ -108,19 +109,26 @@ func (p *Proxy) lookup(name string) (entry, bool) {
 	return p.entries[id-p.first], true
 }
 
-func fetchPlaylist(ctx context.Context, u *url.URL, referer string) (*url.URL, string, error) {
+// FetchPlaylist 下载清单，返回的地址是重定向后的。
+func FetchPlaylist(ctx context.Context, u *url.URL, referer string) (*url.URL, string, error) {
 	effective, body, err := upstream.Fetch(ctx, u, referer, MaxPlaylistBytes)
 	if err != nil {
 		return nil, "", err
 	}
-	text := string(upstream.TrimBOM(body))
-	if !strings.HasPrefix(text, "#EXTM3U") {
-		return nil, "", upstream.Invalid("媒体源没有返回 HLS 清单")
+	text, err := PlaylistText(body)
+	return effective, text, err
+}
+
+// PlaylistText 去掉 BOM 并确认内容是 HLS 清单。
+func PlaylistText(data []byte) (string, error) {
+	data = upstream.TrimBOM(data)
+	if !utf8.Valid(data) {
+		return "", upstream.Invalid("HLS 清单不是 UTF-8")
 	}
-	if !utf8.ValidString(text) {
-		return nil, "", upstream.Invalid("HLS 清单不是 UTF-8")
+	if !bytes.HasPrefix(data, []byte("#EXTM3U")) {
+		return "", upstream.Invalid("媒体源没有返回 HLS 清单")
 	}
-	return effective, text, nil
+	return string(data), nil
 }
 
 func (p *Proxy) rewrite(text string, base *url.URL) (string, error) {
