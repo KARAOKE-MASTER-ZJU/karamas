@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"karamas/app/src-mygo/logs"
+	"karamas/app/src-mygo/output"
 	"karamas/app/src-mygo/sessions"
 	"karamas/app/src-mygo/updater"
 	"karamas/core/diagnostics"
@@ -23,7 +24,7 @@ type App struct {
 	records     *logs.Buffer
 	startup     *startupTimer
 	engine      *engine.Controller
-	output      *playbackOutput
+	output      *output.Output
 	updates     *updater.Updater
 	// sessionMu 让会话文件和内存中的登录状态一起修改。
 	sessionMu sync.Mutex
@@ -50,7 +51,7 @@ func newApp(directories directories, records *logs.Buffer, startup *startupTimer
 		records:     records,
 		startup:     startup,
 		engine:      engine.NewController(),
-		output:      newPlaybackOutput(),
+		output:      output.New(appName),
 		updates:     updater.New(directories.cache),
 		sessions:    sessions.New(directories.data),
 	}

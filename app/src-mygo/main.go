@@ -33,7 +33,7 @@ func main() {
 	})
 	app.watchPlatform()
 	mygo.App.WhenReady(func() {
-		app.output.openMain(startup)
+		startup.watch(app.output.OpenMain().Page())
 		startup.ready()
 	})
 	if err := mygo.App.Run(); err != nil {

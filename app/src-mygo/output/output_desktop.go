@@ -1,9 +1,10 @@
 //go:build !android && !ios
 
-package main
+package output
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"time"
 
@@ -17,22 +18,23 @@ const (
 	fullScreenTimeout = 5 * time.Second
 )
 
-// outputWindows 桌面端的窗口：document 始终装着播放文档，controller 只在独立播放时存在。
-type outputWindows struct {
+// windows 桌面端的窗口：document 始终装着播放文档，controller 只在独立播放时存在。
+type windows struct {
 	document   *mygo.Window
 	controller atomic.Pointer[mygo.Window]
 }
 
-func (o *playbackOutput) capabilities() outputCapabilities {
-	return outputCapabilities{Window: true, Screen: true, Identify: true}
+// Capabilities 返回当前平台支持的播放位置。
+func (o *Output) Capabilities() Capabilities {
+	return Capabilities{Window: true, Screen: true, Identify: true}
 }
 
-func (o *playbackOutput) openMain(startup *startupTimer) {
+// OpenMain 打开主窗口，应用启动时调用一次。
+func (o *Output) OpenMain() *mygo.Window {
 	w := mygo.NewWindow(mygo.WindowOptions{
-		Title: appName, URL: "/", Width: mainWidth, Height: mainHeight, UseContentSize: true, Page: pageOptions,
+		Title: o.title, URL: "/", Width: mainWidth, Height: mainHeight, UseContentSize: true, Page: pageOptions,
 	})
 	keepTitle(w)
-	startup.watch(w.Page())
 	o.document = w
 	w.OnClose(func(e *mygo.CloseEvent) {
 		// 独立播放时关闭播放窗口是回到主界面，不退出应用。
@@ -41,20 +43,22 @@ func (o *playbackOutput) openMain(startup *startupTimer) {
 		}
 		e.PreventDefault()
 		go func() {
-			if err := o.set(context.Background(), "embedded"); err != nil {
+			if err := o.Set(context.Background(), "embedded"); err != nil {
 				logger.Errorf("返回内嵌播放失败：%v", err)
 			}
 		}()
 	})
 	w.OnLeaveFullScreen(func() {
 		// 用户自行退出全屏后，画面仍在独立窗口里。
-		if view := o.current(); view.Target.Kind == "screen" && !view.Switching {
-			o.publish(outputView{Target: outputTarget{Kind: "window"}})
+		if view := o.Current(); view.Target.Kind == "screen" && !view.Switching {
+			o.publish(View{Target: Target{Kind: "window"}})
 		}
 	})
+	return w
 }
 
-func (o *playbackOutput) focus() {
+// Focus 把独立的播放窗口带到最前。
+func (o *Output) Focus() {
 	if o.controller.Load() == nil {
 		return
 	}
@@ -120,13 +124,13 @@ func setFullScreen(w *mygo.Window, enter bool) error {
 	case w.IsFullScreen() == enter:
 		return nil
 	case enter:
-		return failure("PLAYBACK_WINDOW", "未能在所选屏幕全屏播放，请重试。")
+		return errors.New("未能在所选屏幕全屏播放，请重试。")
 	default:
-		return failure("PLAYBACK_WINDOW", "播放窗口未能退出全屏，请重试。")
+		return errors.New("播放窗口未能退出全屏，请重试。")
 	}
 }
 
-func (o *playbackOutput) apply(ctx context.Context, target outputTarget) error {
+func (o *Output) apply(ctx context.Context, target Target) error {
 	if target.Kind == "embedded" {
 		return o.attach()
 	}
@@ -158,7 +162,7 @@ func (o *playbackOutput) apply(ctx context.Context, target outputTarget) error {
 				return err
 			}
 			if !o.fullScreenOn(*display) {
-				return failure("PLAYBACK_WINDOW", "未能在所选屏幕全屏播放，请重试。")
+				return errors.New("未能在所选屏幕全屏播放，请重试。")
 			}
 		}
 	}
@@ -166,12 +170,12 @@ func (o *playbackOutput) apply(ctx context.Context, target outputTarget) error {
 	return nil
 }
 
-func (o *playbackOutput) fullScreenOn(display mygo.Display) bool {
+func (o *Output) fullScreenOn(display mygo.Display) bool {
 	return o.document.IsFullScreen() && mygo.Screen.DisplayMatching(o.document.Bounds()).ID == display.ID
 }
 
 // detach 把主窗口变成播放窗口，控制界面在原位置另开。
-func (o *playbackOutput) detach(ctx context.Context) error {
+func (o *Output) detach(ctx context.Context) error {
 	w := o.document
 	origin, err := take(w)
 	if err != nil {
@@ -196,7 +200,7 @@ func (o *playbackOutput) detach(ctx context.Context) error {
 	})
 	// 控制界面先盖住原位置，主窗口再移开。
 	controller.Show()
-	w.SetTitle(playbackTitle)
+	w.SetTitle(o.title + " · 播放窗口")
 	w.SetMinimumSize(320, 180)
 	area := mygo.Screen.DisplayMatching(origin.bounds).WorkArea
 	w.SetContentSize(playbackWidth, playbackHeight)
@@ -205,7 +209,7 @@ func (o *playbackOutput) detach(ctx context.Context) error {
 	w.SetBounds(mygo.Rectangle{
 		X: area.X + (area.Width-width)/2, Y: area.Y + (area.Height-height)/2, Width: width, Height: height,
 	})
-	o.publish(outputView{Target: outputTarget{Kind: "window"}, Switching: true})
+	o.publish(View{Target: Target{Kind: "window"}, Switching: true})
 	if origin.maximized {
 		controller.Maximize()
 	}
@@ -218,7 +222,7 @@ func (o *playbackOutput) detach(ctx context.Context) error {
 }
 
 // attach 让主窗口回到控制界面的位置，再关闭控制界面。
-func (o *playbackOutput) attach() error {
+func (o *Output) attach() error {
 	w := o.document
 	controller := o.controller.Load()
 	if controller == nil {
@@ -236,12 +240,12 @@ func (o *playbackOutput) attach() error {
 	}
 	w.Restore()
 	w.SetMinimumSize(0, 0)
-	w.SetTitle(appName)
+	w.SetTitle(o.title)
 	if err := place(w, origin); err != nil {
 		logger.Warnf("恢复主窗口失败：%v", err)
 	}
 	// 控制界面盖住布局恢复的过程，主窗口就位后才关闭。
-	o.publish(outputView{Target: embedded, Switching: true})
+	o.publish(View{Target: embedded, Switching: true})
 	w.Show()
 	w.Focus()
 	o.controller.Store(nil)
@@ -250,18 +254,18 @@ func (o *playbackOutput) attach() error {
 }
 
 // actual 返回画面当前的实际位置，切换失败后据此恢复界面。
-func (o *playbackOutput) actual(ctx context.Context) outputTarget {
+func (o *Output) actual(ctx context.Context) Target {
 	if o.controller.Load() == nil {
 		return embedded
 	}
 	if o.document.IsFullScreen() {
-		displays, _ := listDisplays(ctx)
+		displays, _ := Displays(ctx)
 		id := displayID(mygo.Screen.DisplayMatching(o.document.Bounds()))
 		for i, display := range displays {
 			if display.ID == id {
-				return outputTarget{Kind: "screen", Display: &display, Index: &i}
+				return Target{Kind: "screen", Display: &display, Index: &i}
 			}
 		}
 	}
-	return outputTarget{Kind: "window"}
+	return Target{Kind: "window"}
 }

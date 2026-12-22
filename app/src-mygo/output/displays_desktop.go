@@ -1,9 +1,10 @@
 //go:build !android && !ios
 
-package main
+package output
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"runtime"
@@ -33,12 +34,13 @@ func displayByID(id string) (mygo.Display, bool) {
 	return displays[i], true
 }
 
-func listDisplays(context.Context) ([]playbackDisplay, error) {
+// Displays 列出可用于播放的屏幕。
+func Displays(context.Context) ([]Display, error) {
 	displays := mygo.Screen.Displays()
-	list := make([]playbackDisplay, len(displays))
+	list := make([]Display, len(displays))
 	for i, d := range displays {
 		pixels := func(size int) int { return int(math.Round(float64(size) * d.ScaleFactor)) }
-		list[i] = playbackDisplay{
+		list[i] = Display{
 			ID: displayID(d), Name: d.Label, Width: pixels(d.Bounds.Width), Height: pixels(d.Bounds.Height),
 		}
 		if runtime.GOOS != "linux" {
@@ -48,15 +50,15 @@ func listDisplays(context.Context) ([]playbackDisplay, error) {
 	return list, nil
 }
 
-// identifyDisplays 在每块屏幕的左上角显示编号，ids 须与当前屏幕一致。
-func identifyDisplays(_ context.Context, ids []string) error {
+// Identify 在每块屏幕的左上角显示编号，ids 须与当前屏幕一致。
+func Identify(_ context.Context, ids []string) error {
 	displays := mygo.Screen.Displays()
 	current := make([]string, len(displays))
 	for i, d := range displays {
 		current[i] = displayID(d)
 	}
 	if len(ids) == 0 || !slices.Equal(ids, current) {
-		return failure("DISPLAY_UNAVAILABLE", "屏幕已变化，请刷新屏幕列表后重试。")
+		return errors.New("屏幕已变化，请刷新屏幕列表后重试。")
 	}
 	for i, d := range displays {
 		w := mygo.NewWindow(mygo.WindowOptions{

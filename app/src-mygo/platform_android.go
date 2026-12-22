@@ -53,7 +53,7 @@ func (a *App) watchPlatform() {
 	android.OnBack(func() { _ = androidBack.Broadcast(nil) })
 	android.OnPlaybackReturned(func() {
 		go func() {
-			if err := a.output.set(context.Background(), "embedded"); err != nil {
+			if err := a.output.Set(context.Background(), "embedded"); err != nil {
 				logger.Errorf("返回内嵌播放失败：%v", err)
 			}
 		}()
