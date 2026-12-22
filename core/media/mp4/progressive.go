@@ -73,7 +73,7 @@ func PrepareProgressive(ctx context.Context, url string, audioDelay int) (*virtu
 	return file, file.Validate()
 }
 
-// shiftMovie 延后音频或视频轨道，并更新影片时长。mvhd 移到最前，其余顺序不变。
+// shiftMovie 延后音频或视频轨道，并就地更新影片时长。
 func shiftMovie(moov box, audioDelay int) (box, error) {
 	children, err := parse(moov.body())
 	if err != nil {
@@ -89,14 +89,12 @@ func shiftMovie(moov box, audioDelay int) (box, error) {
 	}
 	delay := delayTicks(max(audioDelay, -audioDelay), movie.timescale)
 	duration := movie.duration
-	parts := make([][]byte, 1, len(children))
+	parts := make([][]byte, len(children))
 	found := false
-	for _, c := range children {
+	for i, c := range children {
 		switch {
 		case c.kind() == "mvex":
 			return nil, upstream.Invalid("分片 MP4 不能按普通 MP4 处理")
-		case c.kind() == "mvhd":
-			continue
 		case c.kind() == "trak" && delayed(c, audioDelay):
 			found = true
 			tkhd, err := child(c, "tkhd")
@@ -112,22 +110,19 @@ func shiftMovie(moov box, audioDelay int) (box, error) {
 				return nil, upstream.Invalid("MP4 时长溢出")
 			}
 			duration = max(duration, extended)
-			if tkhd, err = withDuration(tkhd, extended); err != nil {
+			if _, err := setDuration(tkhd, extended); err != nil {
 				return nil, err
 			}
 			if c, err = delayTrack(c, delay, h.duration); err != nil {
 				return nil, err
 			}
-			if c, err = replace(c, "tkhd", tkhd); err != nil {
-				return nil, err
-			}
 		}
-		parts = append(parts, c)
+		parts[i] = c
 	}
 	if !found {
 		return nil, upstream.Invalid("MP4 缺少需要调整的音视频轨道")
 	}
-	if parts[0], err = withDuration(mvhd, duration); err != nil {
+	if _, err := setDuration(mvhd, duration); err != nil {
 		return nil, err
 	}
 	return makeBox("moov", parts...), nil

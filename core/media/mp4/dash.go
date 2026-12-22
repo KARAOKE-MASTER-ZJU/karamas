@@ -122,14 +122,11 @@ func PrepareDASH(ctx context.Context, videoURL, audioURL string, audioDelay int)
 		return nil, err
 	}
 	fetched := time.Now()
-	b, err := newBuilder(video.ftyp, video.moov, audioDelay)
-	if err != nil {
-		return nil, err
-	}
-	if err := b.addSource(1, audio.moov); err != nil {
-		return nil, err
-	}
+	b := &builder{ftyp: video.ftyp, audioDelay: audioDelay}
 	for i, track := range []*trackMetadata{video, audio} {
+		if err := b.addSource(i, track.moov); err != nil {
+			return nil, err
+		}
 		for _, f := range track.fragments {
 			if err := b.addFragment(i, f); err != nil {
 				return nil, err

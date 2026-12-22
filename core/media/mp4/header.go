@@ -40,21 +40,20 @@ func parseTimeHeader(b box) (timeHeader, error) {
 	return h, r.err
 }
 
-// withDuration 复制头部并更新时长。
-func withDuration(b box, duration uint64) (box, error) {
+// setDuration 就地更新时长，返回解析出的头部。
+func setDuration(b box, duration uint64) (timeHeader, error) {
 	h, err := parseTimeHeader(b)
 	if err != nil {
-		return nil, err
+		return h, err
 	}
-	out := append(box(nil), b...)
 	if h.version == 1 {
-		be.PutUint64(out[h.durationOffset:], duration)
+		be.PutUint64(b[h.durationOffset:], duration)
 	} else if duration <= math.MaxUint32 {
-		be.PutUint32(out[h.durationOffset:], uint32(duration))
+		be.PutUint32(b[h.durationOffset:], uint32(duration))
 	} else {
-		return nil, upstream.Invalid("MP4 时长超出 32 位")
+		return h, upstream.Invalid("MP4 时长超出 32 位")
 	}
-	return out, nil
+	return h, nil
 }
 
 // handler 返回轨道的处理类型，如 vide、soun。
@@ -145,8 +144,5 @@ func delayTrack(trak box, delay, presentation uint64) (box, error) {
 	if edts == nil {
 		return makeBox("trak", trak.body(), makeBox("edts", elst)), nil
 	}
-	if edts, err = replace(edts, "elst", elst); err != nil {
-		return nil, err
-	}
-	return replace(trak, "edts", edts)
+	return replace(trak, elst, "edts", "elst")
 }

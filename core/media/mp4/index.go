@@ -31,20 +31,6 @@ type indexTrack struct {
 	blank int64
 }
 
-// newBuilder 使用首个媒体源的初始化信息创建 builder，来源编号为 0。
-func newBuilder(ftyp, moov []byte, audioDelay int) (*builder, error) {
-	root, err := one(moov)
-	if err != nil {
-		return nil, err
-	}
-	mvhd, err := child(root, "mvhd")
-	if err != nil {
-		return nil, err
-	}
-	b := &builder{ftyp: ftyp, mvhd: mvhd, audioDelay: audioDelay}
-	return b, b.addSource(0, moov)
-}
-
 // addSource 添加媒体源的轨道信息和默认样本参数。
 func (b *builder) addSource(source int, moov []byte) error {
 	root, err := one(moov)
@@ -58,6 +44,9 @@ func (b *builder) addSource(source int, moov []byte) error {
 	movie, err := parseTimeHeader(mvhd)
 	if err != nil {
 		return err
+	}
+	if source == 0 {
+		b.mvhd = mvhd
 	}
 	traks, err := childrenOf(root, "trak")
 	if err != nil {
@@ -266,12 +255,11 @@ func (b *builder) moov() (box, error) {
 		duration = max(duration, presentation)
 		parts = append(parts, trak)
 	}
-	mvhd, err := withDuration(b.mvhd, duration)
-	if err != nil {
+	if _, err := setDuration(b.mvhd, duration); err != nil {
 		return nil, err
 	}
-	be.PutUint32(mvhd[len(mvhd)-4:], uint32(len(b.tracks)+1)) // next_track_ID
-	parts[0] = mvhd
+	be.PutUint32(b.mvhd[len(b.mvhd)-4:], uint32(len(b.tracks)+1)) // next_track_ID
+	parts[0] = b.mvhd
 	return makeBox("moov", parts...), nil
 }
 
@@ -289,39 +277,22 @@ func (t *indexTrack) build(id, movieScale uint32, audioDelay int) (_ box, presen
 	if delayed(t.trak, audioDelay) {
 		delay = delayTicks(max(audioDelay, -audioDelay), movieScale)
 	}
-	mdia, err := child(t.trak, "mdia")
+	mdhd, err := child(t.trak, "mdia", "mdhd")
 	if err != nil {
 		return nil, 0, err
 	}
-	minf, err := child(mdia, "minf")
+	if _, err := setDuration(mdhd, duration); err != nil {
+		return nil, 0, err
+	}
+	stsd, err := child(t.trak, "mdia", "minf", "stbl", "stsd")
 	if err != nil {
 		return nil, 0, err
 	}
-	stsd, err := child(minf, "stbl", "stsd")
+	trak, err := replace(t.trak, t.sampleTable(stsd), "mdia", "minf", "stbl")
 	if err != nil {
 		return nil, 0, err
 	}
-	if minf, err = replace(minf, "stbl", t.sampleTable(stsd)); err != nil {
-		return nil, 0, err
-	}
-	mdhd, err := child(mdia, "mdhd")
-	if err != nil {
-		return nil, 0, err
-	}
-	if mdhd, err = withDuration(mdhd, duration); err != nil {
-		return nil, 0, err
-	}
-	if mdia, err = replace(mdia, "minf", minf); err != nil {
-		return nil, 0, err
-	}
-	if mdia, err = replace(mdia, "mdhd", mdhd); err != nil {
-		return nil, 0, err
-	}
-	trak, err := replace(t.trak, "mdia", mdia)
-	if err != nil {
-		return nil, 0, err
-	}
-	trak, blank, err := closeEdits(trak, t.movieScale, movieScale, scaled)
+	blank, err := closeEdits(trak, t.movieScale, movieScale, scaled)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -336,49 +307,40 @@ func (t *indexTrack) build(id, movieScale uint32, audioDelay int) (_ box, presen
 	if err != nil {
 		return nil, 0, err
 	}
-	if tkhd, err = withDuration(tkhd, presentation); err != nil {
-		return nil, 0, err
-	}
-	h, err := parseTimeHeader(tkhd)
+	h, err := setDuration(tkhd, presentation)
 	if err != nil {
 		return nil, 0, err
 	}
 	be.PutUint32(tkhd[h.trackIDOffset:], id)
-	trak, err = replace(trak, "tkhd", tkhd)
-	return trak, presentation, err
+	return trak, presentation, nil
 }
 
 // maxEditTicks 编辑列表时长的上限，换算成毫秒或累加时不会溢出。
 const maxEditTicks = math.MaxInt64 / 2000
 
-// closeEdits 补上编辑列表的时长，并换算成输出文件的时间刻度。DASH 用时长 0 表示不限，普通 MP4 会当成空内容；
+// closeEdits 就地补上编辑列表的时长，并换算成输出文件的时间刻度。DASH 用时长 0 表示不限，普通 MP4 会当成空内容；
 // 媒体起点保持不变。只支持播放一段媒体，之前可以有空白，返回空白的总时长。
-func closeEdits(trak box, from, to uint32, duration uint64) (_ box, blank uint64, err error) {
-	children, err := parse(trak.body())
-	if err != nil {
-		return nil, 0, err
+func closeEdits(trak box, from, to uint32, duration uint64) (blank uint64, err error) {
+	edts, err := childrenOf(trak, "edts")
+	if err != nil || len(edts) == 0 {
+		return 0, err
 	}
-	edts := find(children, "edts")
-	if edts == nil {
-		return trak, 0, nil
-	}
-	elst, err := child(edts, "elst")
+	elst, err := child(edts[0], "elst")
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
 	edits, err := parseEdits(elst)
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
 	last := len(edits) - 1
 	if last < 0 {
-		return nil, 0, upstream.Invalid("编辑列表为空")
+		return 0, upstream.Invalid("编辑列表为空")
 	}
-	closed := append(box(nil), elst...)
-	entries := closed.body()[8:]
+	entries := elst.body()[8:]
 	for i, e := range edits {
 		if (e.time == -1) != (i < last) {
-			return nil, 0, upstream.Invalid("不支持多段编辑列表")
+			return 0, upstream.Invalid("不支持多段编辑列表")
 		}
 		length, ok := scale(e.duration, uint64(to), uint64(from), false)
 		if e.duration == 0 && i == last {
@@ -388,20 +350,16 @@ func closeEdits(trak box, from, to uint32, duration uint64) (_ box, blank uint64
 			blank += length
 		}
 		entry := entries[i*len(entries)/len(edits):]
-		switch version := closed.body()[0]; {
+		switch version := elst.body()[0]; {
 		case !ok || length > maxEditTicks || blank > maxEditTicks || version == 0 && length > math.MaxUint32:
-			return nil, 0, upstream.Invalid("编辑列表时长溢出")
+			return 0, upstream.Invalid("编辑列表时长溢出")
 		case version == 0:
 			be.PutUint32(entry, uint32(length))
 		default:
 			be.PutUint64(entry, length)
 		}
 	}
-	if edts, err = replace(edts, "elst", closed); err != nil {
-		return nil, 0, err
-	}
-	trak, err = replace(trak, "edts", edts)
-	return trak, blank, err
+	return blank, nil
 }
 
 // sampleTable 生成样本表，编码配置 stsd 原样保留，每个样本单独成块。

@@ -111,7 +111,7 @@ func TestLeadingBlankEditDelaysTrack(t *testing.T) {
 	track.movieScale = 500
 	blank := uint32(math.MaxUint32) // 媒体时间 -1
 	edts := makeBox("edts", makeBox("elst", ints(0, 2, 10, blank, normalRate, 0, 100, normalRate)))
-	trak, err := replace(track.trak, "edts", edts)
+	trak, err := replace(track.trak, edts, "edts")
 	if err != nil {
 		t.Fatal(err)
 	}

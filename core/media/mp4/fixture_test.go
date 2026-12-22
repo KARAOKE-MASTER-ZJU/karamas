@@ -37,8 +37,8 @@ func fragment(time uint32, trun ...uint32) *Fragment {
 
 func fixtureBuilder(t *testing.T, withEdit bool) *builder {
 	t.Helper()
-	b, err := newBuilder(makeBox("ftyp", []byte("isom\x00\x00\x00\x00isommp41")), fixtureMoov(withEdit), 0)
-	if err != nil {
+	b := &builder{ftyp: makeBox("ftyp", []byte("isom\x00\x00\x00\x00isommp41"))}
+	if err := b.addSource(0, fixtureMoov(withEdit)); err != nil {
 		t.Fatal(err)
 	}
 	return b

@@ -131,17 +131,23 @@ func makeBox(kind string, parts ...[]byte) box {
 	return b
 }
 
-// replace 替换指定类型的直接子 box，并重建容器。
-func replace(b box, kind string, replacement box) (box, error) {
+// replace 替换 path 处的子 box，并重建沿途的容器。
+func replace(b, replacement box, path ...string) (box, error) {
+	if len(path) == 0 {
+		return replacement, nil
+	}
 	children, err := parse(b.body())
 	if err != nil {
 		return nil, err
 	}
 	parts := make([][]byte, len(children))
 	for i, c := range children {
-		if parts[i] = c; c.kind() == kind {
-			parts[i] = replacement
+		if c.kind() == path[0] {
+			if c, err = replace(c, replacement, path[1:]...); err != nil {
+				return nil, err
+			}
 		}
+		parts[i] = c
 	}
 	return makeBox(b.kind(), parts...), nil
 }
