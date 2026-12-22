@@ -24,7 +24,11 @@ internal class PlaybackPresentation {
     private class Session(val window: WebWindow, var dialog: Presentation)
 
     private var session: Session? = null
-    private var identifying = false
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val identifyEnd = Runnable { endIdentify() }
+    private var labels = emptyList<Presentation>()
+    private var identified: (() -> Unit)? = null
 
     fun displays(activity: Activity): List<Display> {
         @Suppress("DEPRECATION")
@@ -90,17 +94,27 @@ internal class PlaybackPresentation {
 
     /** 在每块屏幕的左上角显示编号，三秒后消失。 */
     fun identify(activity: Activity, ids: List<String>, done: () -> Unit) {
-        if (identifying) throw failure("正在识别屏幕，请稍后再试。")
+        if (labels.isNotEmpty()) throw failure("正在识别屏幕，请稍后再试。")
         val displays = displays(activity)
         if (ids.isEmpty() || ids != displays.map(::id)) throw failure("屏幕已变化，请刷新屏幕列表后重试。")
-        val labels = displays.mapIndexed { index, display -> label(activity, display, index + 1) }
-        identifying = true
-        labels.forEach { it.show() }
-        Handler(Looper.getMainLooper()).postDelayed({
-            identifying = false
-            labels.forEach { it.dismiss() }
-            done()
-        }, IDENTIFY_MS)
+        labels = displays.mapIndexed { index, display -> label(activity, display, index + 1) }
+        try {
+            labels.forEach { it.show() }
+        } catch (error: Exception) {
+            endIdentify()
+            throw error
+        }
+        identified = done
+        handler.postDelayed(identifyEnd, IDENTIFY_MS)
+    }
+
+    /** 收起编号，页面销毁时提前调用。 */
+    fun endIdentify() {
+        handler.removeCallbacks(identifyEnd)
+        labels.forEach { it.dismiss() }
+        labels = emptyList()
+        identified?.invoke()
+        identified = null
     }
 
     private fun label(activity: Activity, display: Display, number: Int): Presentation {
