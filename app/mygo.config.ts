@@ -1,19 +1,26 @@
 import { readFileSync } from "node:fs";
 import { defineConfig } from "mygo-cli";
+import { androidVersionCode } from "./scripts/android-version-code.ts";
 
 const { version } = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8"),
 ) as { version: string };
-const [major, minor, patch] = version.split("-")[0].split(".").map(Number);
-// 公钥由发布流程提供；没有公钥的构建不带应用更新。
-const publicKey = process.env.KARAMAS_UPDATE_PUBLIC_KEY;
+// 以下变量由发布流程提供。没有更新公钥的构建不带桌面应用更新；没有签名配置时，
+// macOS 使用 ad-hoc 签名，Android 使用调试密钥。
+const {
+  KARAMAS_UPDATE_PUBLIC_KEY: publicKey,
+  KARAMAS_MACOS_SIGNING_IDENTITY: signingIdentity,
+  KARAMAS_NOTARY_KEYCHAIN: keychain,
+  KARAMAS_ANDROID_KEYSTORE: keystore,
+  KARAMAS_ANDROID_KEY_ALIAS: keyAlias,
+} = process.env;
 
 export default defineConfig({
   name: "KARAM@S",
   slug: "karamas",
   identifier: "zju.idol.karamas",
   version,
-  icon: "src-tauri/icons/icon.png",
+  icon: "src-mygo/icons/icon.png",
   main: "./src-mygo",
   devUrl: "http://localhost:1420",
   devCommand: "pnpm dev",
@@ -23,18 +30,26 @@ export default defineConfig({
   bindings: ".mygo/bindings.ts",
   out: "build",
   updates: publicKey
-    ? { publicKey, github: "KARAOKE-MASTER-ZJU/karamas" }
+    ? {
+        publicKey,
+        github: "KARAOKE-MASTER-ZJU/karamas",
+        changelog: "../CHANGELOG.md",
+      }
     : undefined,
   macos: {
+    signingIdentity,
+    notarize: keychain ? { keychainProfile: "notary", keychain } : undefined,
     infoPlist: {
       NSLocalNetworkUsageDescription: "用于发现和连接同一网络中的投屏设备。",
     },
   },
+  linux: { formats: ["deb"] },
   android: {
     // 本机播放器通过回环地址读取媒体服务。
     cleartextLocalhost: true,
-    // 与 Tauri 版的算法一致。MyGO 默认算出的数字更小，无法覆盖安装已发布的版本。
-    versionCode: major * 1_000_000 + minor * 1_000 + patch,
+    versionCode: androidVersionCode(version),
+    // 压缩 APK 中的原生库，减小下载体积。
+    extractNativeLibs: true,
     adaptiveIcon: {
       foreground: "src-mygo/android/icons/foreground.png",
       background: "#FFEBFF",
@@ -42,7 +57,7 @@ export default defineConfig({
     tvBanner: "src-mygo/android/icons/tv-banner.png",
     // 沿用 Tauri 版的启动入口名，升级后桌面图标和快捷方式不会丢失。
     launcherAlias: "zju.idol.karamas.MainActivity",
-    keystore: process.env.KARAMAS_ANDROID_KEYSTORE,
-    keyAlias: process.env.KARAMAS_ANDROID_KEY_ALIAS,
+    keystore,
+    keyAlias,
   },
 });
