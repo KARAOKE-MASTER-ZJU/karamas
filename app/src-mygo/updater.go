@@ -62,7 +62,8 @@ func (a *App) DownloadUpdate(ctx context.Context, _ emptyArgs, onProgress *mygo.
 	if u.pending == nil {
 		return failure("UPDATE_ERROR", "请先检查更新")
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	// 页面关闭后继续下载，只由 CancelUpdateDownload 取消。
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
 	u.setCancel(cancel)
 	defer u.setCancel(nil)
@@ -108,6 +109,7 @@ func (a *App) InstallUpdate(ctx context.Context) error {
 	}
 	a.casting.Lock()
 	defer a.casting.Unlock()
+	ctx = context.WithoutCancel(ctx)
 	// 安装即将退出应用，先停止后台任务。
 	a.engine.Stop()
 	if err := stopCastingService(ctx); err != nil {

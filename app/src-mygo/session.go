@@ -86,6 +86,8 @@ func (a *App) StartCasting(ctx context.Context, args struct {
 	Target         castTarget `json:"target"`
 	InitialQuality quality    `json:"initialQuality"`
 }) error {
+	// 页面关闭会取消 ctx，启动和断开都照常做完。
+	ctx = context.WithoutCancel(ctx)
 	level, err := args.InitialQuality.parse()
 	if err != nil {
 		return err
@@ -141,7 +143,7 @@ func (a *App) StartCasting(ctx context.Context, args struct {
 		err = failure("INVALID_ARGUMENT", "不支持的投屏目标")
 	}
 	if err != nil {
-		if stopErr := stopCastingService(context.WithoutCancel(ctx)); stopErr != nil {
+		if stopErr := stopCastingService(ctx); stopErr != nil {
 			logger.Warnf("启动失败后停止 Android 投屏服务失败：%v", stopErr)
 		}
 	}
@@ -150,6 +152,7 @@ func (a *App) StartCasting(ctx context.Context, args struct {
 
 // DisconnectCasting 结束当前会话，释放后台任务和媒体服务。
 func (a *App) DisconnectCasting(ctx context.Context) error {
+	ctx = context.WithoutCancel(ctx)
 	a.casting.Lock()
 	defer a.casting.Unlock()
 	a.engine.Stop()

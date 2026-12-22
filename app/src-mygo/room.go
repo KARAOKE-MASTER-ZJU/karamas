@@ -24,12 +24,14 @@ func (a *App) EnterRoom(ctx context.Context, args struct {
 	if err != nil {
 		return err
 	}
-	if err := ensureRoomAccess(ctx, server); err != nil {
-		return err
-	}
 	method, endpoint := http.MethodGet, "roomExists"
 	if args.Mode == "create" {
 		method, endpoint = http.MethodPost, "createRoom"
+		// 页面关闭后也把房间创建完。
+		ctx = context.WithoutCancel(ctx)
+	}
+	if err := ensureRoomAccess(ctx, server); err != nil {
+		return err
 	}
 	server = server.JoinPath("api", endpoint)
 	server.RawQuery = url.Values{"roomId": {roomID}}.Encode()
