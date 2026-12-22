@@ -46,6 +46,8 @@ func (a *App) CancelBilibiliLogin() {
 	}
 }
 
+func sessionError(err error) error { return withCode("SESSION_ERROR", err) }
+
 // LoadBilibiliSession 读取加密存储中的会话，并迁移旧明文会话。
 func (a *App) LoadBilibiliSession() (*bilibili.Session, error) {
 	if err := a.prepareStorage(); err != nil {
@@ -53,9 +55,9 @@ func (a *App) LoadBilibiliSession() (*bilibili.Session, error) {
 	}
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
-	session, err := a.sessions.load()
+	session, err := a.sessions.Load()
 	if err != nil {
-		return nil, err
+		return nil, sessionError(err)
 	}
 	bilibili.SetSession(session)
 	return session, nil
@@ -71,7 +73,7 @@ func (a *App) SaveBilibiliSession(args struct {
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
 	bilibili.SetSession(&args.Session)
-	return a.sessions.save(&args.Session)
+	return sessionError(a.sessions.Save(&args.Session))
 }
 
 // ClearBilibiliSession 清除保存的会话及当前登录状态。
@@ -81,8 +83,8 @@ func (a *App) ClearBilibiliSession() error {
 	}
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
-	if err := a.sessions.clear(); err != nil {
-		return err
+	if err := a.sessions.Clear(); err != nil {
+		return sessionError(err)
 	}
 	bilibili.SetSession(nil)
 	return nil

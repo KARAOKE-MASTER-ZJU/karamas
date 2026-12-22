@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"karamas/app/src-mygo/sessions"
 	"karamas/core/diagnostics"
 	"karamas/core/engine"
 	"karamas/core/media/cache"
@@ -24,7 +25,7 @@ type App struct {
 	updates     updates
 	// sessionMu 让会话文件和内存中的登录状态一起修改。
 	sessionMu sync.Mutex
-	sessions  sessionStore
+	sessions  *sessions.Store
 
 	// casting 串行启动、断开和安装更新，避免停掉另一次启动刚开启的 Android 投屏服务。
 	// 持有期间会等待主线程，不能在主线程上获取。
@@ -48,7 +49,7 @@ func newApp(directories directories, records *logBuffer, startup *startupTimer) 
 		startup:     startup,
 		engine:      engine.NewController(),
 		output:      newPlaybackOutput(),
-		sessions:    sessionStore{directory: directories.data},
+		sessions:    sessions.New(directories.data),
 	}
 }
 

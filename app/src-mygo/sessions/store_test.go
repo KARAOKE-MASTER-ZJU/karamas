@@ -1,4 +1,4 @@
-package main
+package sessions
 
 import (
 	"errors"
@@ -12,15 +12,19 @@ import (
 	"karamas/core/bilibili"
 )
 
-// newSessionStore 建立一个放好 files 的应用数据目录，文件名相对该目录。
-func newSessionStore(t *testing.T, files map[string]string) *sessionStore {
+// newStore 建立一个放好 files 的应用数据目录，文件名相对该目录。
+func newStore(t *testing.T, files map[string]string) *Store {
 	t.Helper()
 	directory := t.TempDir()
 	if err := os.Mkdir(filepath.Join(directory, "credentials"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeFiles(t, directory, files)
-	return &sessionStore{directory: directory}
+	for name, text := range files {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return New(directory)
 }
 
 func exists(t *testing.T, path string) bool {
@@ -32,10 +36,10 @@ func exists(t *testing.T, path string) bool {
 	return err == nil
 }
 
-func expectSession(t *testing.T, s *sessionStore, want *bilibili.Session) {
+func expectSession(t *testing.T, s *Store, want *bilibili.Session) {
 	t.Helper()
 	// 每次用新的实例读取，相当于重启应用。
-	got, err := (&sessionStore{directory: s.directory}).load()
+	got, err := New(s.directory).Load()
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("读到的登录会话为 %+v（%v），应为 %+v", got, err, want)
 	}
@@ -50,18 +54,18 @@ var publishedSession = map[string]string{
 }
 
 func TestPublishedSessionIsReadable(t *testing.T) {
-	expectSession(t, newSessionStore(t, publishedSession),
+	expectSession(t, newStore(t, publishedSession),
 		&bilibili.Session{AccessToken: "token", MID: 42, ExpiresAt: new(int64(1893456000))})
 }
 
 func TestSessionSurvivesRestartUntilCleared(t *testing.T) {
-	s := &sessionStore{directory: filepath.Join(t.TempDir(), "data")}
+	s := New(filepath.Join(t.TempDir(), "data"))
 	expectSession(t, s, nil)
 	for _, session := range []*bilibili.Session{
 		{AccessToken: "first", MID: 1},
 		{AccessToken: "second", MID: 2, ExpiresAt: new(int64(1893456000))},
 	} {
-		if err := s.save(session); err != nil {
+		if err := s.Save(session); err != nil {
 			t.Fatal(err)
 		}
 		expectSession(t, s, session)
@@ -77,7 +81,7 @@ func TestSessionSurvivesRestartUntilCleared(t *testing.T) {
 			}
 		}
 	}
-	if err := s.clear(); err != nil {
+	if err := s.Clear(); err != nil {
 		t.Fatal(err)
 	}
 	expectSession(t, s, nil)
@@ -89,7 +93,7 @@ func TestPlaintextSessionIsMigrated(t *testing.T) {
 		"旧应用":       `{"access_token":"token","mid":42}`,
 		"Python 工具": `{"code":0,"data":{"mid":42,"token_info":{"access_token":"token"}}}`,
 	} {
-		s := newSessionStore(t, map[string]string{"bili_session.json": text})
+		s := newStore(t, map[string]string{"bili_session.json": text})
 		// 第二次读取的是加密文件。
 		for range 2 {
 			expectSession(t, s, &bilibili.Session{AccessToken: "token", MID: 42})
@@ -100,45 +104,39 @@ func TestPlaintextSessionIsMigrated(t *testing.T) {
 	}
 
 	// 退出登录后，未迁移的明文会话不能让用户重新登录。
-	s := newSessionStore(t, map[string]string{"bili_session.json": `{"access_token":"token","mid":42}`})
-	if err := s.clear(); err != nil {
+	s := newStore(t, map[string]string{"bili_session.json": `{"access_token":"token","mid":42}`})
+	if err := s.Clear(); err != nil {
 		t.Fatal(err)
 	}
 	expectSession(t, s, nil)
 
 	// 无法识别的文件不能删除，也不能当作没有登录。
-	s = newSessionStore(t, map[string]string{"bili_session.json": `{"data":{}}`})
-	expectSessionError(t, s, "SESSION_FORMAT")
+	s = newStore(t, map[string]string{"bili_session.json": `{"data":{}}`})
+	expectSessionError(t, s)
 	if !exists(t, s.legacyPath()) {
 		t.Error("无法识别的明文会话被删除")
 	}
 }
 
-func expectSessionError(t *testing.T, s *sessionStore, code string) {
+func expectSessionError(t *testing.T, s *Store) {
 	t.Helper()
-	session, err := s.load()
-	var failed *commandError
-	if session != nil || !errors.As(err, &failed) || failed.Code != code {
-		t.Errorf("读取结果为 %+v（%v），应为错误 %s", session, err, code)
+	if session, err := s.Load(); session != nil || err == nil {
+		t.Errorf("读取结果为 %+v（%v），应报告错误", session, err)
 	}
 }
 
 // 会话损坏时报告错误，重新登录后恢复正常。
 func TestDamagedSessionNeedsLoginAgain(t *testing.T) {
-	for name, damage := range map[string]struct {
-		code string
-		file string
-		text string
-	}{
-		"密文被改动":   {"SESSION_FORMAT", "session.json", `{"version":1,"nonce":"AAECAwQFBgcICQoL","ciphertext":"PCC3eKaAsWjSNfjg1IdaVw=="}`},
-		"随机数长度错误": {"SESSION_FORMAT", "session.json", `{"version":1,"nonce":"AAEC","ciphertext":"PCC3eKaAsWjSNfjg1IdaVw=="}`},
-		"未知版本":    {"SESSION_FORMAT", "session.json", `{"version":2}`},
-		"文件写到一半":  {"SESSION_FORMAT", "session.json", `{"version":1,`},
-		"密钥不匹配":   {"SESSION_FORMAT", "key.bin", "abcdefghijklmnopqrstuvwxyz012345"},
-		"密钥丢失":    {"STORAGE_ERROR", "key.bin", ""},
+	for name, damage := range map[string]struct{ file, text string }{
+		"密文被改动":   {"session.json", `{"version":1,"nonce":"AAECAwQFBgcICQoL","ciphertext":"PCC3eKaAsWjSNfjg1IdaVw=="}`},
+		"随机数长度错误": {"session.json", `{"version":1,"nonce":"AAEC","ciphertext":"PCC3eKaAsWjSNfjg1IdaVw=="}`},
+		"未知版本":    {"session.json", `{"version":2}`},
+		"文件写到一半":  {"session.json", `{"version":1,`},
+		"密钥不匹配":   {"key.bin", "abcdefghijklmnopqrstuvwxyz012345"},
+		"密钥丢失":    {"key.bin", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := newSessionStore(t, publishedSession)
+			s := newStore(t, publishedSession)
 			err := os.WriteFile(s.path(damage.file), []byte(damage.text), 0o600)
 			if damage.text == "" {
 				err = os.Remove(s.path(damage.file))
@@ -146,9 +144,9 @@ func TestDamagedSessionNeedsLoginAgain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			expectSessionError(t, s, damage.code)
+			expectSessionError(t, s)
 			session := &bilibili.Session{AccessToken: "again", MID: 42}
-			if err := s.save(session); err != nil {
+			if err := s.Save(session); err != nil {
 				t.Fatal(err)
 			}
 			expectSession(t, s, session)
