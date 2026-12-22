@@ -45,7 +45,9 @@ class KaramasPlugin : MyGoPlugin {
             }
 
             override fun onActivityStarted(activity: Activity) {}
-            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityResumed(activity: Activity) {
+                if (activity is MyGoActivity) takeBack(activity)
+            }
             override fun onActivityPaused(activity: Activity) {}
             override fun onActivityStopped(activity: Activity) {}
             override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
@@ -54,8 +56,12 @@ class KaramasPlugin : MyGoPlugin {
 
     private fun activityStarted(activity: Activity) {
         routing.start()
+        takeBack(activity)
+    }
+
+    // 最后注册的返回处理优先。MyGO 的处理在页面每次可见时重新注册，因此每次恢复到前台都要排到它后面。
+    private fun takeBack(activity: Activity) {
         backCallback.remove()
-        // 晚于 MyGO 的返回处理注册，启用时优先。
         (activity as ComponentActivity).onBackPressedDispatcher.addCallback(backCallback)
     }
 
