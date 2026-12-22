@@ -159,6 +159,11 @@ async fn send_soap_shared(
         .map_err(|_| rupnp::Error::ParseError("SOAPAction header非法"))?;
     let body = Bytes::from(body);
 
+    // 设备可能已经执行了 Next，重发会再跳过一首。
+    let retry = match action {
+        "Next" => lan::http::Retry::Never,
+        _ => lan::http::Retry::OnStaleConnection,
+    };
     let send = || async {
         let request = http::Request::post(uri.clone())
             .header(ACCEPT, "*/*")
@@ -167,7 +172,7 @@ async fn send_soap_shared(
             .body(Full::new(body.clone()))
             .expect("请求的地址和请求头已校验");
         let deadline = Instant::now() + timeout;
-        lan::http::send(request, deadline)
+        lan::http::send(request, deadline, retry)
             .await
             .map(|response| (response, deadline))
     };
