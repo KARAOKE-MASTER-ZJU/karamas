@@ -13,6 +13,7 @@ import (
 	"karamas/core/media/server"
 	"karamas/core/media/session"
 	"karamas/core/model"
+	"karamas/core/parallel"
 	"karamas/core/settings"
 	"karamas/core/sources"
 )
@@ -26,7 +27,7 @@ type caster struct {
 	server  *server.Server
 	options *settings.DLNA
 	// commands 让发往设备的命令依次执行。
-	commands cast.Lock
+	commands parallel.Lock
 
 	mu       sync.Mutex
 	playback playback
@@ -40,7 +41,7 @@ type caster struct {
 
 // NewCaster 创建投屏器；srv 由引擎关闭。
 func NewCaster(device *Device, srv *server.Server, options *settings.DLNA) cast.Caster {
-	return &caster{device: device, server: srv, options: options, commands: cast.NewLock()}
+	return &caster{device: device, server: srv, options: options, commands: parallel.NewLock()}
 }
 
 func (c *caster) Kind() cast.Kind { return cast.DLNA }

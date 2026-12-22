@@ -17,14 +17,14 @@ type Source struct {
 	index []byte
 
 	// gate 每次只允许一个读取：后续读取沿用成功的 CDN 和刷新结果。以下字段由它保护。
-	gate  parallel.Gate
+	gate  parallel.Lock
 	track *Track
 	delay *fragmentDelay
 }
 
 func newSource(ctx context.Context, track *Track, delay int) (*Source, *mp4.Index, error) {
 	selected := *track
-	s := &Source{gate: parallel.NewGate(), track: &selected}
+	s := &Source{gate: parallel.NewLock(), track: &selected}
 	var index *mp4.Index
 	err := s.track.recover(ctx, prepareBudget, func(ctx context.Context, url string, _ bool) (err error) {
 		if s.index, s.Size, err = loadIndex(ctx, track, url); err != nil {
@@ -46,10 +46,10 @@ func newSource(ctx context.Context, track *Track, delay int) (*Source, *mp4.Inde
 
 // Read 读取一段媒体数据，调用方应按块读取，避免一次请求过大。
 func (s *Source) Read(ctx context.Context, r upstream.Range) (data []byte, err error) {
-	if err := s.gate.Enter(ctx); err != nil {
+	if err := s.gate.Lock(ctx); err != nil {
 		return nil, err
 	}
-	defer s.gate.Leave()
+	defer s.gate.Unlock()
 	original := *s.track
 	err = s.track.recover(ctx, readBudget, func(ctx context.Context, url string, refreshed bool) (err error) {
 		ctx, cancel := context.WithTimeout(ctx, attemptTimeout)

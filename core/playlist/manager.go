@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"karamas/core/parallel"
 )
 
 // emptyListHash 还没有同步过歌单时，请求点歌台使用的哈希。
@@ -29,7 +31,7 @@ type Manager struct {
 	onSong          func(url string)
 
 	// syncing 串行后台同步和手动刷新，并保护 handled。
-	syncing chan struct{}
+	syncing parallel.Lock
 	// handled 已处理过的房间当前歌曲，换成别的歌才通知起播。
 	handled *Song
 	// wake 要求后台再用 HTTP 同步一次。
@@ -59,7 +61,7 @@ func NewManager(baseURL, roomID string, onSong func(url string)) *Manager {
 		baseURL:   strings.TrimRight(baseURL, "/"),
 		roomID:    roomID,
 		onSong:    onSong,
-		syncing:   make(chan struct{}, 1),
+		syncing:   parallel.NewLock(),
 		wake:      make(chan struct{}, 1),
 		summaries: make(chan *summary, 1),
 		interrupt: func() {},

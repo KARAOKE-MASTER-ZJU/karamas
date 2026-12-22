@@ -33,19 +33,32 @@ func Each(ctx context.Context, limit, n int, f func(ctx context.Context, i int) 
 	return context.Cause(ctx)
 }
 
-// Gate 等待时可以取消的互斥锁，用于持有期间需要访问网络的场合。
-type Gate chan struct{}
+// Lock 等待时可以取消的互斥锁，用于持有期间需要访问网络的场合。
+type Lock chan struct{}
 
-func NewGate() Gate { return make(Gate, 1) }
+func NewLock() Lock { return make(Lock, 1) }
 
-// Enter 等待进入，ctx 先取消时返回取消原因；成功后须调用 Leave。
-func (g Gate) Enter(ctx context.Context) error {
+// Lock 取得锁；ctx 先取消时返回取消原因，不持有锁。
+func (l Lock) Lock(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
 	select {
-	case g <- struct{}{}:
+	case l <- struct{}{}:
 		return nil
 	case <-ctx.Done():
 		return context.Cause(ctx)
 	}
 }
 
-func (g Gate) Leave() { <-g }
+// TryLock 只在空闲时取得锁。
+func (l Lock) TryLock() bool {
+	select {
+	case l <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (l Lock) Unlock() { <-l }

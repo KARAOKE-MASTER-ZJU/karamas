@@ -293,14 +293,14 @@ func TestRefresh(t *testing.T) {
 	})
 
 	bubble(t, "取消排队后不再中止后台同步", func(t *testing.T, r *room) {
-		if err := r.lockSync(t.Context()); err != nil {
+		if err := r.syncing.Lock(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		done := background(func() error { return r.Refresh(cancelled(t)) })
 		if err := <-done; err == nil {
 			t.Fatal("取消后刷新成功了")
 		}
-		r.unlockSync()
+		r.syncing.Unlock()
 		go r.syncHTTP(t.Context(), false)
 		r.sync("H1")
 	})

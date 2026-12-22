@@ -44,7 +44,7 @@ type dash struct {
 	// delays 各轨时间戳延后的毫秒数。
 	delays [2]int
 
-	refresh parallel.Gate
+	refresh parallel.Lock
 	current atomic.Pointer[manifest]
 
 	mu    sync.Mutex
@@ -59,12 +59,12 @@ type segmentKey struct {
 // cached 同一分片的并发请求共用一次下载，失败或取消后由下一个请求重试。
 type cached struct {
 	segmentKey
-	gate parallel.Gate
+	gate parallel.Lock
 	data []byte
 }
 
 func newDASH(ctx context.Context, source *Source, quality model.Quality, audioDelay int) (*dash, error) {
-	d := &dash{source: source, requested: quality, refresh: parallel.NewGate(), delays: [2]int{max(-audioDelay, 0), max(audioDelay, 0)}}
+	d := &dash{source: source, requested: quality, refresh: parallel.NewLock(), delays: [2]int{max(-audioDelay, 0), max(audioDelay, 0)}}
 	m, err := d.fetchManifest(ctx)
 	if err != nil {
 		return nil, err
@@ -116,10 +116,10 @@ func (d *dash) quality() model.Quality {
 
 // latest 返回最新的清单，短时间内的多次请求共用一次刷新。
 func (d *dash) latest(ctx context.Context) (*manifest, error) {
-	if err := d.refresh.Enter(ctx); err != nil {
+	if err := d.refresh.Lock(ctx); err != nil {
 		return nil, err
 	}
-	defer d.refresh.Leave()
+	defer d.refresh.Unlock()
 	old := d.current.Load()
 	if time.Since(old.refreshed) < refreshInterval {
 		return old, nil
@@ -178,10 +178,10 @@ func (d *dash) Resource(ctx context.Context, name string) (*hls.Resource, error)
 // segment 返回解密并调整过时间戳的分片。已缓存的分片滚出清单后仍可读取。
 func (d *dash) segment(ctx context.Context, key segmentKey) ([]byte, error) {
 	c := d.entry(key)
-	if err := c.gate.Enter(ctx); err != nil {
+	if err := c.gate.Lock(ctx); err != nil {
 		return nil, err
 	}
-	defer c.gate.Leave()
+	defer c.gate.Unlock()
 	if c.data != nil {
 		return c.data, nil
 	}
@@ -220,7 +220,7 @@ func (d *dash) entry(key segmentKey) *cached {
 			return c
 		}
 	}
-	c := &cached{segmentKey: key, gate: parallel.NewGate()}
+	c := &cached{segmentKey: key, gate: parallel.NewLock()}
 	d.cache = append(d.cache, c)
 	return c
 }

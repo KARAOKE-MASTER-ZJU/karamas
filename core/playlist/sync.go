@@ -86,9 +86,9 @@ func (m *Manager) follow(ctx context.Context) {
 			return
 		case s := <-m.summaries:
 			// 频繁的摘要更新不能推迟 HTTP 核对，不重新计时。
-			if m.lockSync(ctx) == nil {
+			if m.syncing.Lock(ctx) == nil {
 				m.applySummary(s)
-				m.unlockSync()
+				m.syncing.Unlock()
 			}
 			continue
 		case <-m.wake:
@@ -106,20 +106,6 @@ func (m *Manager) follow(ctx context.Context) {
 	}
 }
 
-func (m *Manager) lockSync(ctx context.Context) error {
-	if ctx.Err() != nil {
-		return context.Cause(ctx)
-	}
-	select {
-	case m.syncing <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return context.Cause(ctx)
-	}
-}
-
-func (m *Manager) unlockSync() { <-m.syncing }
-
 // applySummary 应用 WebSocket 摘要。排队期间可能已通过 HTTP 同步到同一份歌单，或连续更新又回到了当前歌单。
 func (m *Manager) applySummary(s *summary) {
 	if s.hash == m.currentHash() {
@@ -134,14 +120,14 @@ func (m *Manager) Refresh(ctx context.Context) error {
 	m.waiting++
 	m.interrupt()
 	m.mu.Unlock()
-	err := m.lockSync(ctx)
+	err := m.syncing.Lock(ctx)
 	m.mu.Lock()
 	m.waiting--
 	m.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	defer m.unlockSync()
+	defer m.syncing.Unlock()
 	update, err := m.fetch(ctx)
 	if err != nil {
 		return fmt.Errorf("拉取歌单失败：%w", err)
@@ -155,10 +141,10 @@ func (m *Manager) Refresh(ctx context.Context) error {
 // 请求期间收到摘要时改用摘要，有手动刷新排队时让给它；两种情况都不算失败。
 // 中止只作用于请求和重试等待，开始写入后手动刷新仍要等本轮完成。
 func (m *Manager) syncHTTP(ctx context.Context, retry bool) {
-	if m.lockSync(ctx) != nil {
+	if m.syncing.Lock(ctx) != nil {
 		return
 	}
-	defer m.unlockSync()
+	defer m.syncing.Unlock()
 
 	request, cancel := context.WithCancel(ctx)
 	defer cancel()

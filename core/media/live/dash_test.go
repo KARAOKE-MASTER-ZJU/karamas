@@ -107,7 +107,7 @@ func TestRefreshRequiresContinuousTimeline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &dash{source: &Source{Manifest: manifestURL}, requested: model.P720, refresh: parallel.NewGate()}
+	d := &dash{source: &Source{Manifest: manifestURL}, requested: model.P720, refresh: parallel.NewLock()}
 	first := mustManifest(t, server.URL, timeline(12), model.P720)
 	first.refreshed = time.Time{}
 	d.current.Store(first)

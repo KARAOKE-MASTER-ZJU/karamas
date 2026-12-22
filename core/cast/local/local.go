@@ -14,6 +14,7 @@ import (
 	"karamas/core/media/server"
 	"karamas/core/media/session"
 	"karamas/core/model"
+	"karamas/core/parallel"
 )
 
 // Action 发给播放器的操作，字段按 Kind 取用，JSON 字段名与页面约定一致。
@@ -81,7 +82,7 @@ type Caster struct {
 	send      func(Command) error
 	sessionID string
 	// control 让播放器命令依次执行，等到确认后再发下一条。
-	control cast.Lock
+	control parallel.Lock
 
 	mu        sync.Mutex
 	commandID uint64
@@ -100,7 +101,7 @@ type Caster struct {
 
 // NewCaster 创建本机播放投屏器，send 把命令交给宿主的播放器；srv 由引擎关闭。
 func NewCaster(srv *server.Server, preferred model.Choice, send func(Command) error) *Caster {
-	return &Caster{server: srv, send: send, sessionID: rand.Text(), control: cast.NewLock(), preferred: preferred, volume: 100}
+	return &Caster{server: srv, send: send, sessionID: rand.Text(), control: parallel.NewLock(), preferred: preferred, volume: 100}
 }
 
 func (c *Caster) Kind() cast.Kind { return cast.Local }

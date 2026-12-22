@@ -11,6 +11,7 @@ import (
 	"karamas/core/cast"
 	"karamas/core/log"
 	"karamas/core/media/session"
+	"karamas/core/parallel"
 	"karamas/core/playlist"
 	"karamas/core/settings"
 )
@@ -42,14 +43,14 @@ type Engine struct {
 	playing atomic.Bool
 	volume  atomic.Int32
 	// volumeControl 串行音量查询与设置，并保护 lastVolume。
-	volumeControl lock
+	volumeControl parallel.Lock
 	// lastVolume 上次从设备读到的音量，未读到时为 -1。
 	lastVolume int
 
 	// playback 保证同一时间只有一个起播、暂停或停止命令。
-	playback lock
+	playback parallel.Lock
 	// control 在控制命令期间持有，采样遇到时跳过。
-	control lock
+	control parallel.Lock
 
 	activeMu sync.Mutex
 	active   *playTask
@@ -66,10 +67,10 @@ func newEngine(caster cast.Caster, durations *session.Durations, dlna *settings.
 		settings:      dlna,
 		ctx:           ctx,
 		cancel:        cancel,
-		volumeControl: newLock(),
+		volumeControl: parallel.NewLock(),
 		lastVolume:    -1,
-		playback:      newLock(),
-		control:       newLock(),
+		playback:      parallel.NewLock(),
+		control:       parallel.NewLock(),
 		wake:          make(chan struct{}, 1),
 	}
 	e.playing.Store(true)
