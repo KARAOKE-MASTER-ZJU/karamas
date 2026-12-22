@@ -127,6 +127,10 @@ func (e *Engine) notify() {
 // bind 让命令同时受调用方和会话的取消约束。
 func (e *Engine) bind(ctx context.Context) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancelCause(ctx)
+	// AfterFunc 在另一个协程里取消，会话已结束时要当场取消，否则命令仍会发给设备。
+	if e.stopped() {
+		cancel(context.Cause(e.ctx))
+	}
 	stop := context.AfterFunc(e.ctx, func() { cancel(context.Cause(e.ctx)) })
 	return ctx, func() { stop(); cancel(nil) }
 }
