@@ -67,8 +67,8 @@ type Song struct {
 	tick    uint64
 	pending int
 	closed  bool
-
-	streams streams
+	// streams 正在进行的响应流，定位后用来中断旧的响应。
+	streams map[context.Context]context.CancelFunc
 }
 
 // New 创建歌曲缓存。segmentReferer 非空时表示来源是 HLS 分片：使用该 Referer，并兼容只提供完整分片的服务。
@@ -103,6 +103,7 @@ func newSong(sources []virtualfile.Source, referer string, size int64, limit int
 		slots:      make(chan struct{}, downloads),
 		file:       file,
 		blocks:     make(map[key]*block),
+		streams:    make(map[context.Context]context.CancelFunc),
 	}
 	s.ctx, s.cancel = context.WithCancelCause(context.Background())
 	return s, nil
