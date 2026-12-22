@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"maps"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -142,7 +144,21 @@ func (a *App) MoveToBackground(ctx context.Context) error {
 
 var androidBack = mygo.NewEvent[any]("android-back")
 
-// InterceptBack 开启后系统返回改为通知页面。
+// backPages 要求接管系统返回的窗口。播放文档和控制界面各自开关，互不影响。
+var backPages = struct {
+	sync.Mutex
+	windows map[*mygo.Window]bool
+}{windows: map[*mygo.Window]bool{}}
+
+// InterceptBack 开启后系统返回改为通知页面，所有页面都关闭后才交还系统。
 func (a *App) InterceptBack(ctx context.Context, args enabledArgs) error {
-	return withCode("ANDROID_NAVIGATION", android.InterceptBack(ctx, args.Enabled))
+	backPages.Lock()
+	defer backPages.Unlock()
+	maps.DeleteFunc(backPages.windows, func(w *mygo.Window, _ bool) bool { return w.IsDestroyed() })
+	if w := mygo.CallerWindow(ctx); args.Enabled {
+		backPages.windows[w] = true
+	} else {
+		delete(backPages.windows, w)
+	}
+	return withCode("ANDROID_NAVIGATION", android.InterceptBack(ctx, len(backPages.windows) > 0))
 }
