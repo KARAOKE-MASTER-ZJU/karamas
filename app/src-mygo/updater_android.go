@@ -60,6 +60,9 @@ type pendingUpdate struct {
 // androidABI 更新清单里当前设备使用的安装包。
 var androidABI = map[string]string{"arm64": "arm64-v8a", "arm": "armeabi-v7a", "386": "x86", "amd64": "x86_64"}[runtime.GOARCH]
 
+// canUpdate APK 由系统安装，所有构建都支持。
+func canUpdate() bool { return true }
+
 func findUpdate(ctx context.Context) (*updateInfo, *pendingUpdate, error) {
 	ctx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
 	defer cancel()

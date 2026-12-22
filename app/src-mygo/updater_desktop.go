@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -86,13 +85,13 @@ type pendingUpdate struct {
 	downloaded bool
 }
 
+// canUpdate 开发版、未配置公钥的构建和用 deb 安装的应用不能自行更新。
+func canUpdate() bool { return mygo.Updater.Enabled() }
+
 func findUpdate(ctx context.Context) (*updateInfo, *pendingUpdate, error) {
 	ctx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
 	defer cancel()
 	update, err := mygo.Updater.Check(ctx)
-	if errors.Is(err, mygo.ErrUpdatesDisabled) {
-		return nil, nil, errors.New("当前构建未配置应用更新，请使用正式发布版")
-	}
 	if err != nil || update == nil {
 		return nil, nil, err
 	}

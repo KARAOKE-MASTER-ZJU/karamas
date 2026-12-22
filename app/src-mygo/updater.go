@@ -33,8 +33,8 @@ func updateError(err error) error { return withCode("UPDATE_ERROR", err) }
 
 var errUpdateBusy = failure("UPDATE_ERROR", "更新操作正在进行中")
 
-// UpdateSupported 报告当前平台是否支持应用内更新。
-func (a *App) UpdateSupported() bool { return true }
+// UpdateSupported 报告应用能否自行更新。
+func (a *App) UpdateSupported() bool { return canUpdate() }
 
 // CheckUpdate 检查更新，没有新版本时返回 null。
 func (a *App) CheckUpdate(ctx context.Context) (*updateInfo, error) {
