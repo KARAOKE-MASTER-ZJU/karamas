@@ -34,10 +34,16 @@ func MediaQualities(ctx context.Context, song string) ([]model.MediaQuality, err
 	}
 	// 每个分 P 固定查一次 DASH、一次 MP4，不按清晰度逐档请求。
 	dash, mp4, dashErr, _ := requestBoth(ctx, video.BVID, part.CID, model.P1080, true, true)
-	if dashErr != nil {
+	if dash == nil && mp4 == nil {
 		return nil, dashErr
 	}
 	items, err := mergeQualities(dash, mp4)
+	if dashErr != nil {
+		if !slices.ContainsFunc(items, func(q model.MediaQuality) bool { return len(q.Formats) > 0 }) {
+			return nil, dashErr
+		}
+		logger.Warnf("DASH 清晰度查询失败，只列出 MP4：bvid=%s，错误=%v", video.BVID, dashErr)
+	}
 	if err != nil {
 		return nil, err
 	}

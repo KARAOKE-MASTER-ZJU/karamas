@@ -162,6 +162,48 @@ func TestResolveMediaFallsBackAcrossCDNsAndQualities(t *testing.T) {
 	}
 }
 
+// DASH 查询失败时仍列出能播放的 MP4；都不能播放时报告 DASH 的错误。
+func TestMediaQualitiesSurviveDASHFailure(t *testing.T) {
+	const mp4 = `{"code":0,"data":{"format":"mp4","quality":64,"accept_quality":[80,64],
+		"support_formats":[{"quality":80,"format":"flv"},{"quality":64,"format":"mp4720"}],
+		"durl":[{"url":"https://media.example/a.mp4"}]}}`
+	for name, tc := range map[string]struct {
+		mp4       string
+		available bool
+	}{
+		"MP4 可用":    {mp4, true},
+		"MP4 是分段文件": {strings.Replace(mp4, `"durl":[`, `"durl":[{"url":"https://media.example/b.mp4"},`, 1), false},
+		"MP4 也失败":   {`{"code":-500,"message":"MP4 查询失败"}`, false},
+	} {
+		serve(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/x/player/pagelist":
+				io.WriteString(w, `{"code":0,"data":[{"page":1,"cid":9,"duration":60}]}`)
+			case r.URL.Query().Get("platform") == "html5":
+				io.WriteString(w, tc.mp4)
+			default:
+				io.WriteString(w, `{"code":-352,"message":"DASH 查询失败"}`)
+			}
+		})
+		items, err := MediaQualities(t.Context(), "BV1NTWn6aEoY")
+		if !tc.available {
+			if err == nil || !strings.Contains(err.Error(), "DASH 查询失败") {
+				t.Errorf("%s：得到 %+v，%v", name, items, err)
+			}
+			continue
+		}
+		var playable []model.MediaQuality
+		for _, item := range items {
+			if len(item.Formats) > 0 {
+				playable = append(playable, item)
+			}
+		}
+		if err != nil || len(playable) != 1 || playable[0].QN != 64 || !slices.Equal(playable[0].Formats, []model.Format{model.MP4}) {
+			t.Errorf("%s：得到 %+v，%v", name, items, err)
+		}
+	}
+}
+
 // 用户扫码确认前的查询可能断网或返回未确认，都不应结束登录。
 func TestLoginSurvivesNetworkErrorsUntilConfirmedOrExpired(t *testing.T) {
 	for _, confirmed := range []bool{true, false} {
