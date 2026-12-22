@@ -6,18 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
-	"karamas/core/config"
 	"karamas/core/media/hls"
 	"karamas/core/model"
+	"karamas/core/parallel"
 	"karamas/core/upstream"
 )
 
@@ -164,21 +160,11 @@ func resolveDASH(ctx context.Context, v Video, cid uint64, data *playURL, select
 	// HLS 用实际索引请求选 CDN，避免单字节探测成功后丢掉备用地址。
 	videoURL, audioURL := video.urls()[0], audio.urls()[0]
 	if selected.Format == model.DASH {
-		probe, cancel := context.WithCancelCause(ctx)
-		defer cancel(nil)
-		var wg sync.WaitGroup
-		pick := func(t *track, address *string) {
-			u, err := selectURL(probe, t)
-			if err != nil {
-				cancel(err)
-				return
-			}
-			*address = u
-		}
-		wg.Go(func() { pick(video, &videoURL) })
-		wg.Go(func() { pick(audio, &audioURL) })
-		wg.Wait()
-		if err := context.Cause(probe); err != nil {
+		err := parallel.Do(ctx,
+			func(ctx context.Context) (err error) { videoURL, err = selectURL(ctx, video); return err },
+			func(ctx context.Context) (err error) { audioURL, err = selectURL(ctx, audio); return err },
+		)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -231,7 +217,8 @@ func (s trackSource) find(data *playURL) (*hls.Track, error) {
 func selectURL(ctx context.Context, t *track) (string, error) {
 	err := errors.New("没有有效的媒体地址")
 	for _, address := range t.urls() {
-		if err = probeURL(ctx, address); err == nil {
+		// 读取第一个字节，确认地址有效并支持 Range。
+		if _, _, err = upstream.FetchSized(ctx, address, upstream.Range{End: 1}); err == nil {
 			return address, nil
 		}
 		if ctx.Err() != nil {
@@ -241,33 +228,4 @@ func selectURL(ctx context.Context, t *track) (string, error) {
 		mediaLogger.Warnf("B站媒体 CDN 不可用: endpoint=%s, error=%v", u.Host, err)
 	}
 	return "", fmt.Errorf("B站媒体 CDN 均不可用：%w", err)
-}
-
-// probeURL 读取第一个字节，确认地址有效并支持 Range。
-func probeURL(ctx context.Context, address string) error {
-	ctx, cancel := context.WithTimeout(ctx, config.ProxyConnectTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		return upstream.StripURL(err)
-	}
-	req.Header.Set("Range", "bytes=0-0")
-	req.Header.Set("Referer", upstream.Referer(address))
-	req.Header.Set("User-Agent", upstream.UserAgent(address))
-	req.Header.Set("Accept-Encoding", "identity")
-	resp, err := upstream.Client.Do(req)
-	if err != nil {
-		return upstream.StripURL(err)
-	}
-	defer resp.Body.Close()
-	size, ok := strings.CutPrefix(resp.Header.Get("Content-Range"), "bytes 0-0/")
-	if total, err := strconv.ParseInt(size, 10, 64); resp.StatusCode != http.StatusPartialContent || !ok || err != nil || total <= 0 {
-		return fmt.Errorf("媒体未返回有效的字节范围：HTTP %d", resp.StatusCode)
-	}
-	if n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 2)); err != nil {
-		return upstream.StripURL(err)
-	} else if n != 1 {
-		return errors.New("媒体范围响应长度不符")
-	}
-	return nil
 }
