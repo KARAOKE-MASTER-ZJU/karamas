@@ -50,7 +50,7 @@ func (r *runner) record(s step, response *Response) (fields map[string]string, o
 	return nil, false
 }
 
-// call 直接调用一项动作。
+// call 调用一项动作并报告结果。
 func (r *runner) call(ctx context.Context, s step, args ...string) (map[string]string, bool) {
 	service := findService(r.services, s.service)
 	if service == nil {
@@ -64,22 +64,6 @@ func (r *runner) call(ctx context.Context, s step, args ...string) (map[string]s
 		return nil, false
 	}
 	return r.record(s, response)
-}
-
-// control 执行一次播放控制测试。
-func (r *runner) control(ctx context.Context, s step, test PlaybackTest) bool {
-	if findService(r.services, s.service) == nil {
-		r.publish(s, Undeclared, undeclared, nil)
-		return false
-	}
-	r.publish(s, Running, "", nil)
-	responses, err := r.tester.Execute(ctx, test)
-	if err != nil {
-		r.publish(s, Failed, err.Error(), nil)
-		return false
-	}
-	_, ok := r.record(s, &responses[0])
-	return ok
 }
 
 // wait 反复查询，直到 evaluate 认为满足条件；detail 说明当前状态，err 表示响应无法使用。
@@ -166,7 +150,9 @@ func (t *Tester) TestFunctions(ctx context.Context, songURL string, onCheck func
 	}
 	r.controls(ctx, r.play(ctx, songURL))
 	r.levels(ctx)
-	if r.control(context.WithoutCancel(ctx), transport("停止", "Stop"), PlaybackTest{Action: "stop"}) && ctx.Err() == nil {
+	_, stopped := r.call(context.WithoutCancel(ctx), transport("停止", "Stop"), "InstanceID", "0")
+	t.Close()
+	if stopped && ctx.Err() == nil {
 		r.waitState(ctx, "停止状态确认", "STOPPED")
 	}
 	return context.Cause(ctx)
@@ -202,18 +188,18 @@ func (r *runner) play(ctx context.Context, songURL string) bool {
 func (r *runner) controls(ctx context.Context, ready bool) {
 	for _, item := range []struct {
 		step
-		test PlaybackTest
+		args []string
 		// confirm 设备接受后应进入的状态，为空时不确认。
 		confirm, state string
 	}{
-		{transport("暂停", "Pause"), PlaybackTest{Action: "pause"}, "暂停状态确认", "PAUSED_PLAYBACK"},
-		{transport("继续", "Play"), PlaybackTest{Action: "play"}, "继续状态确认", "PLAYING"},
-		{transport("定位", "Seek"), PlaybackTest{Action: "seek"}, "", ""},
-		{transport("读取进度", "GetPositionInfo"), PlaybackTest{Action: "read"}, "", ""},
+		{transport("暂停", "Pause"), nil, "暂停状态确认", "PAUSED_PLAYBACK"},
+		{transport("继续", "Play"), []string{"Speed", "1"}, "继续状态确认", "PLAYING"},
+		{transport("定位", "Seek"), []string{"Unit", "REL_TIME", "Target", "00:00:00"}, "", ""},
+		{transport("读取进度", "GetPositionInfo"), nil, "", ""},
 	} {
 		if !ready {
 			r.publish(item.step, Skipped, "测试媒体未就绪", nil)
-		} else if r.control(ctx, item.step, item.test) && item.state != "" {
+		} else if _, ok := r.call(ctx, item.step, append([]string{"InstanceID", "0"}, item.args...)...); ok && item.state != "" {
 			r.waitState(ctx, item.confirm, item.state)
 		}
 	}
