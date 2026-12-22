@@ -1,4 +1,4 @@
-package main
+package logs
 
 import (
 	"bufio"
@@ -18,27 +18,27 @@ import (
 
 const (
 	// 文件名沿用已发布版本，升级后仍能导出之前的记录。
-	logPrefix      = "ktv-casting_r"
-	logSuffix      = ".log"
-	currentLog     = logPrefix + "CURRENT" + logSuffix
-	crashFile      = "panics.log"
-	maxLogSize     = 10 << 20
-	maxLogArchives = 4
+	filePrefix  = "ktv-casting_r"
+	fileSuffix  = ".log"
+	currentFile = filePrefix + "CURRENT" + fileSuffix
+	crashFile   = "panics.log"
+	maxFileSize = 10 << 20
+	maxArchives = 4
 
-	logFlushInterval = 500 * time.Millisecond
+	flushInterval = 500 * time.Millisecond
 
 	exportLimit      = 5 << 20
 	crashExportLimit = 256 << 10
 	truncatedNotice  = "日志已截断，仅保留最近的完整行。\n"
-	logTimeFormat    = "2006-01-02 15:04:05.000 -07:00"
+	timeFormat       = "2006-01-02 15:04:05.000 -07:00"
 )
 
 func formatRecord(r log.Record) string {
-	return fmt.Sprintf("[%s] [%s] [%s] %s\n", r.Time.Format(logTimeFormat), r.Level, r.Target, r.Message)
+	return fmt.Sprintf("[%s] [%s] [%s] %s\n", r.Time.Format(timeFormat), r.Level, r.Target, r.Message)
 }
 
-// logFiles 按大小轮转的日志文件，归档编号递增，只保留最近几份。
-type logFiles struct {
+// rotatingFiles 按大小轮转的日志文件，归档编号递增，只保留最近几份。
+type rotatingFiles struct {
 	directory string
 	maxSize   int64
 	archives  int
@@ -50,16 +50,16 @@ type logFiles struct {
 	timer  *time.Timer
 }
 
-func openLogFiles(directory string, maxSize int64, archives int) (*logFiles, error) {
-	f := &logFiles{directory: directory, maxSize: maxSize, archives: archives}
+func openFiles(directory string, maxSize int64, archives int) (*rotatingFiles, error) {
+	f := &rotatingFiles{directory: directory, maxSize: maxSize, archives: archives}
 	if err := os.MkdirAll(directory, 0o755); err != nil {
 		return nil, err
 	}
 	return f, f.open()
 }
 
-func (f *logFiles) open() error {
-	file, err := os.OpenFile(filepath.Join(f.directory, currentLog), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+func (f *rotatingFiles) open() error {
+	file, err := os.OpenFile(filepath.Join(f.directory, currentFile), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
@@ -72,7 +72,7 @@ func (f *logFiles) open() error {
 	return nil
 }
 
-func (f *logFiles) write(r log.Record) {
+func (f *rotatingFiles) write(r log.Record) {
 	line := formatRecord(r)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -90,11 +90,11 @@ func (f *logFiles) write(r log.Record) {
 		fmt.Fprintf(os.Stderr, "写入日志文件失败：%v\n", err)
 	}
 	if f.timer == nil {
-		f.timer = time.AfterFunc(logFlushInterval, f.flush)
+		f.timer = time.AfterFunc(flushInterval, f.flush)
 	}
 }
 
-func (f *logFiles) flush() {
+func (f *rotatingFiles) flush() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.timer = nil
@@ -105,14 +105,14 @@ func (f *logFiles) flush() {
 	}
 }
 
-func (f *logFiles) rotate() error {
+func (f *rotatingFiles) rotate() error {
 	if f.file == nil {
 		return f.open()
 	}
 	f.buffer.Flush()
 	f.file.Close()
 	f.file = nil
-	archives, err := logArchives(f.directory)
+	archives, err := listArchives(f.directory)
 	if err != nil {
 		return err
 	}
@@ -120,8 +120,8 @@ func (f *logFiles) rotate() error {
 	if len(archives) > 0 {
 		next = archives[0].number + 1
 	}
-	name := fmt.Sprintf("%s%05d%s", logPrefix, next, logSuffix)
-	if err := os.Rename(filepath.Join(f.directory, currentLog), filepath.Join(f.directory, name)); err != nil {
+	name := fmt.Sprintf("%s%05d%s", filePrefix, next, fileSuffix)
+	if err := os.Rename(filepath.Join(f.directory, currentFile), filepath.Join(f.directory, name)); err != nil {
 		return err
 	}
 	for i, archive := range archives {
@@ -132,37 +132,37 @@ func (f *logFiles) rotate() error {
 	return f.open()
 }
 
-type logArchive struct {
+type archiveFile struct {
 	number int
 	path   string
 }
 
-// logArchives 返回数字归档，编号大的（较新的）在前。
-func logArchives(directory string) ([]logArchive, error) {
+// listArchives 返回数字归档，编号大的（较新的）在前。
+func listArchives(directory string) ([]archiveFile, error) {
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return nil, err
 	}
-	var archives []logArchive
+	var archives []archiveFile
 	for _, entry := range entries {
-		digits, ok := strings.CutPrefix(entry.Name(), logPrefix)
-		digits, isLog := strings.CutSuffix(digits, logSuffix)
+		digits, ok := strings.CutPrefix(entry.Name(), filePrefix)
+		digits, isLog := strings.CutSuffix(digits, fileSuffix)
 		number, err := strconv.ParseUint(digits, 10, 31)
 		if ok && isLog && err == nil && entry.Type().IsRegular() {
-			archives = append(archives, logArchive{int(number), filepath.Join(directory, entry.Name())})
+			archives = append(archives, archiveFile{int(number), filepath.Join(directory, entry.Name())})
 		}
 	}
-	slices.SortFunc(archives, func(a, b logArchive) int { return b.number - a.number })
+	slices.SortFunc(archives, func(a, b archiveFile) int { return b.number - a.number })
 	return archives, nil
 }
 
-// readLogHistory 读取最近的日志文件和崩溃记录，按时间正序拼接。
-func readLogHistory(directory string) (string, error) {
-	archives, err := logArchives(directory)
+// readHistory 读取最近的日志文件和崩溃记录，按时间正序拼接。
+func readHistory(directory string) (string, error) {
+	archives, err := listArchives(directory)
 	if err != nil {
 		return "", err
 	}
-	paths := []string{filepath.Join(directory, currentLog)}
+	paths := []string{filepath.Join(directory, currentFile)}
 	for _, archive := range archives {
 		paths = append(paths, archive.path)
 	}

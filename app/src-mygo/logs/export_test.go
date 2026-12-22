@@ -1,7 +1,6 @@
-package main
+package logs
 
 import (
-	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -24,7 +23,7 @@ func writeFiles(t *testing.T, directory string, files map[string]string) {
 // exported 返回以 directory 为日志目录时导出的内容。
 func exported(t *testing.T, directory string) string {
 	t.Helper()
-	b := newLogBuffer(1)
+	b := newBuffer(1)
 	b.directory = directory
 	text, err := b.exportText()
 	if err != nil {
@@ -52,7 +51,7 @@ func TestExportKeepsWholeLinesWithinLimit(t *testing.T) {
 	// 截断位置落在「旧」的第二个字节。
 	padding := exportLimit - len(current) - len(archiveEnd) - len("旧")
 	writeFiles(t, directory, map[string]string{
-		currentLog:               current,
+		currentFile:              current,
 		"ktv-casting_r00003.log": "旧" + strings.Repeat("a", padding) + "\n" + archiveEnd,
 		"ktv-casting_r00002.log": "更早的记录\n",
 	})
@@ -64,7 +63,7 @@ func TestExportKeepsWholeLinesWithinLimit(t *testing.T) {
 func TestExportAppendsRecentCrashes(t *testing.T) {
 	const section = "=== panics.log ===\n"
 	directory := t.TempDir()
-	writeFiles(t, directory, map[string]string{currentLog: "运行日志\n", crashFile: ""})
+	writeFiles(t, directory, map[string]string{currentFile: "运行日志\n", crashFile: ""})
 	if text := exported(t, directory); text != "运行日志\n" {
 		t.Errorf("没有崩溃时导出：\n%s", text)
 	}
@@ -75,11 +74,10 @@ func TestExportAppendsRecentCrashes(t *testing.T) {
 }
 
 func TestExportFallsBackToMemory(t *testing.T) {
-	b := newLogBuffer(1)
+	b := newBuffer(1)
 	b.directory = t.TempDir()
-	var failed *commandError
-	if _, err := b.exportText(); !errors.As(err, &failed) || failed.Code != "NO_LOGS" {
-		t.Errorf("没有日志时返回 %v，应为 NO_LOGS", err)
+	if text, err := b.exportText(); err == nil {
+		t.Errorf("没有日志时导出 %q，应报告错误", text)
 	}
 	b.write(log.Record{Time: time.Now(), Level: log.Debug, Target: "casting", Message: "第一条记录"})
 	for _, directory := range []string{"", b.directory} {
@@ -94,7 +92,7 @@ func TestLogFilesKeepRecentArchives(t *testing.T) {
 	directory := t.TempDir()
 	// 每次调用相当于启动一次应用；文件上限放不下第二条，每条记录都会轮转。
 	run := func(messages ...string) {
-		files, err := openLogFiles(directory, 1, 2)
+		files, err := openFiles(directory, 1, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -107,7 +105,7 @@ func TestLogFilesKeepRecentArchives(t *testing.T) {
 	run("一", "二", "三", "四")
 	run("五")
 
-	want := map[string]string{"ktv-casting_r00002.log": "三", "ktv-casting_r00003.log": "四", currentLog: "五"}
+	want := map[string]string{"ktv-casting_r00002.log": "三", "ktv-casting_r00003.log": "四", currentFile: "五"}
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		t.Fatal(err)

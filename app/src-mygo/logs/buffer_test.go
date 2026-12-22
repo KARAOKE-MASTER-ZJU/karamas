@@ -1,4 +1,4 @@
-package main
+package logs
 
 import (
 	"fmt"
@@ -13,29 +13,29 @@ import (
 )
 
 func TestLogQueriesDoNotDiscardRecords(t *testing.T) {
-	b := newLogBuffer(10)
+	b := newBuffer(10)
 	b.write(log.Record{Level: log.Info, Target: "casting", Message: "Original needle"})
 	for range 4 {
 		b.write(log.Record{Level: log.Debug, Target: "poll", Message: "detail"})
 	}
-	if page := b.snapshot(log.Trace, "", 2); len(page.Entries) != 2 || page.Entries[1].ID != 5 || page.Total != 5 {
+	if page := b.Snapshot(log.Trace, "", 2); len(page.Entries) != 2 || page.Entries[1].ID != 5 || page.Total != 5 {
 		t.Errorf("限制数量后得到 %+v，应为最近两条，共 5 条", page)
 	}
-	if page := b.snapshot(log.Info, " NEEDLE ", 2); len(page.Entries) != 1 || page.Entries[0].ID != 1 || page.Retained != 5 {
+	if page := b.Snapshot(log.Info, " NEEDLE ", 2); len(page.Entries) != 1 || page.Entries[0].ID != 1 || page.Retained != 5 {
 		t.Errorf("按级别和关键字查询得到 %+v，应为第一条，留存 5 条", page)
 	}
-	if page := b.snapshot(log.Trace, "[casting]", 0); page.Total != 1 {
+	if page := b.Snapshot(log.Trace, "[casting]", 0); page.Total != 1 {
 		t.Errorf("按来源查询得到 %d 条，应为 1 条", page.Total)
 	}
-	if page := b.snapshot(log.Trace, "", 0); len(page.Entries) != 5 {
+	if page := b.Snapshot(log.Trace, "", 0); len(page.Entries) != 5 {
 		t.Errorf("查询之后剩下 %d 条，应为 5 条", len(page.Entries))
 	}
 }
 
 func TestLogCapacityKeepsLatestRecords(t *testing.T) {
-	b := newLogBuffer(3)
+	b := newBuffer(3)
 	ids := func() (ids []uint64) {
-		for _, entry := range b.snapshot(log.Trace, "", 0).Entries {
+		for _, entry := range b.Snapshot(log.Trace, "", 0).Entries {
 			ids = append(ids, entry.ID)
 		}
 		return ids
@@ -46,8 +46,10 @@ func TestLogCapacityKeepsLatestRecords(t *testing.T) {
 	if got := fmt.Sprint(ids()); got != "[2 3 4]" {
 		t.Errorf("超出容量后留下 %s，应为最近三条", got)
 	}
-	b.clear()
-	if page := b.snapshot(log.Trace, "", 0); page.Retained != 0 {
+	if err := b.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if page := b.Snapshot(log.Trace, "", 0); page.Retained != 0 {
 		t.Errorf("清空后仍有 %d 条", page.Retained)
 	}
 	// 页面按编号区分记录，清空后不能重复使用。
@@ -99,7 +101,7 @@ func TestCrashIsRecordedBeforeExit(t *testing.T) {
 	if !kept {
 		t.Error("之前的崩溃记录被改动")
 	}
-	for _, want := range []string{"crash-marker", "logs_test.go:", info.ModTime().Format(logTimeFormat)} {
+	for _, want := range []string{"crash-marker", "buffer_test.go:", info.ModTime().Format(timeFormat)} {
 		if !strings.Contains(crash, want) {
 			t.Errorf("崩溃记录缺少 %q：\n%s", want, crash)
 		}

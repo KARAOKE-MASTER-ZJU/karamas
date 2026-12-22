@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -120,8 +121,8 @@ func processAge() time.Duration {
 }
 
 // saveExport 让用户选择位置并保存日志，取消时返回 false。
-func saveExport(_ *mygo.Window, path, name string) (bool, error) {
-	target, err := mygo.Dialog.SaveCopy(path, name)
+func saveExport(_ *mygo.Window, path string) (bool, error) {
+	target, err := mygo.Dialog.SaveCopy(path, filepath.Base(path))
 	return target != "", withCode("LOG_SAVE", err)
 }
 

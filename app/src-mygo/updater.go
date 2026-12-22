@@ -115,6 +115,6 @@ func (a *App) InstallUpdate(ctx context.Context) error {
 	if err := stopCastingService(ctx); err != nil {
 		return err
 	}
-	a.records.flush()
+	a.records.Flush()
 	return updateError(u.pending.install(ctx))
 }

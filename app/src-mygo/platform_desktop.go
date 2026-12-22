@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -26,9 +27,9 @@ func stopCastingService(context.Context) error          { return nil }
 func processAge() time.Duration { return 0 }
 
 // saveExport 让用户选择位置并保存日志，取消时返回 false。
-func saveExport(parent *mygo.Window, path, name string) (bool, error) {
+func saveExport(parent *mygo.Window, path string) (bool, error) {
 	target, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-		Parent: parent, Title: "保存日志", DefaultPath: name,
+		Parent: parent, Title: "保存日志", DefaultPath: filepath.Base(path),
 		Filters: []mygo.FileFilter{{Name: "日志文件", Extensions: []string{"txt"}}},
 	})
 	if err != nil || target == "" {

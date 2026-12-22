@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"karamas/app/src-mygo/logs"
 	"karamas/app/src-mygo/sessions"
 	"karamas/core/diagnostics"
 	"karamas/core/engine"
@@ -18,7 +19,7 @@ import (
 // 播放状态由核心持有，这里只保存接入所需的资源。
 type App struct {
 	directories directories
-	records     *logBuffer
+	records     *logs.Buffer
 	startup     *startupTimer
 	engine      *engine.Controller
 	output      *playbackOutput
@@ -42,7 +43,7 @@ type App struct {
 	storageReady bool
 }
 
-func newApp(directories directories, records *logBuffer, startup *startupTimer) *App {
+func newApp(directories directories, records *logs.Buffer, startup *startupTimer) *App {
 	return &App{
 		directories: directories,
 		records:     records,

@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"karamas/app/src-mygo/logs"
 	"karamas/core/config"
 	"karamas/core/log"
 )
@@ -21,14 +22,14 @@ func main() {
 	}
 	directories := appDirectories()
 	mygo.App.SetPath(mygo.PathUserData, directories.data)
-	records := startLogging(directories.logs)
+	records := logs.Start(directories.logs)
 	app := newApp(directories, records, startup)
 
 	mygo.Intercept(encodeErrors)
 	mygo.BindAs("App", app)
 	mygo.App.OnQuit(func() {
 		app.shutdown()
-		records.flush()
+		records.Flush()
 	})
 	app.watchPlatform()
 	mygo.App.WhenReady(func() {
