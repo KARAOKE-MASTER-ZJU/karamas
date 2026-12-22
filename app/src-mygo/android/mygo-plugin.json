@@ -1,0 +1,24 @@
+{
+  "mobile": {
+    "id": "karamas",
+    "android": {
+      "sources": ["kotlin/*.kt"],
+      "class": "KaramasPlugin",
+      "permissions": [
+        "ACCESS_NETWORK_STATE",
+        "CHANGE_NETWORK_STATE",
+        "ACCESS_WIFI_STATE",
+        "CHANGE_WIFI_MULTICAST_STATE",
+        "ACCESS_LOCAL_NETWORK",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "POST_NOTIFICATIONS",
+        "WAKE_LOCK",
+        "REQUEST_INSTALL_PACKAGES"
+      ],
+      "application": [
+        "        <service android:name=\"dev.mygo.CastingService\" android:exported=\"false\" android:foregroundServiceType=\"mediaPlayback\" android:stopWithTask=\"true\" />"
+      ]
+    }
+  }
+}
