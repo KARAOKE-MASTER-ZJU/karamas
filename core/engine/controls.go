@@ -10,14 +10,14 @@ import (
 
 // RefreshPlaylist 立即同步房间歌单，沿用后台同步的切歌规则。
 func (e *Engine) RefreshPlaylist(ctx context.Context) error {
-	ctx, cancel := e.bind(ctx)
+	ctx, cancel := e.command(ctx)
 	defer cancel()
 	return e.playlist.Refresh(ctx)
 }
 
 // SwitchSong 等待点歌台确认切到下一首或上一首，设备播放由后续歌单同步处理。
 func (e *Engine) SwitchSong(ctx context.Context, next bool) error {
-	ctx, cancel := e.bind(ctx)
+	ctx, cancel := e.command(ctx)
 	defer cancel()
 	release, err := e.beginControl(ctx)
 	if err != nil {
@@ -33,7 +33,7 @@ func (e *Engine) SwitchSong(ctx context.Context, next bool) error {
 
 // Seek 跳转到指定秒数。
 func (e *Engine) Seek(ctx context.Context, seconds int) error {
-	ctx, cancel := e.bind(ctx)
+	ctx, cancel := e.command(ctx)
 	defer cancel()
 	release, err := e.beginControl(ctx)
 	if err != nil {
@@ -76,7 +76,7 @@ func (e *Engine) TogglePause(ctx context.Context) (bool, error) {
 
 // setPlaying 与起播串行，避免播放确认覆盖刚完成的暂停；target 在取得锁后求值。
 func (e *Engine) setPlaying(ctx context.Context, target func() bool) (bool, error) {
-	ctx, cancel := e.bind(ctx)
+	ctx, cancel := e.command(ctx)
 	defer cancel()
 	if err := e.playback.Lock(ctx); err != nil {
 		return false, err
@@ -117,7 +117,7 @@ func (e *Engine) setPlaying(ctx context.Context, target func() bool) (bool, erro
 
 // StopCasting 停止向设备投屏并保持连接，停止期间不自动切歌。
 func (e *Engine) StopCasting(ctx context.Context) error {
-	ctx, cancel := e.bind(ctx)
+	ctx, cancel := e.command(ctx)
 	defer cancel()
 	e.cancelPlayback()
 	if err := e.playback.Lock(ctx); err != nil {
@@ -165,7 +165,7 @@ func (e *Engine) ChangeVolume(ctx context.Context, delta int) error {
 func clampVolume(volume int) int { return min(max(volume, 0), 100) }
 
 func (e *Engine) withVolume(ctx context.Context, apply func(context.Context) error) error {
-	ctx, cancel := e.bind(ctx)
+	ctx, cancel := e.command(ctx)
 	defer cancel()
 	if err := e.volumeControl.Lock(ctx); err != nil {
 		return err
@@ -210,7 +210,7 @@ func (e *Engine) refreshVolume(ctx context.Context) {
 
 // SetAudioDelay 应用声音偏移并返回生效值，媒体重载期间暂停采样和自动切歌。
 func (e *Engine) SetAudioDelay(ctx context.Context, milliseconds int) (int, error) {
-	ctx, cancel := e.bind(ctx)
+	ctx, cancel := e.command(ctx)
 	defer cancel()
 	// 与起播、暂停保持相同的加锁顺序。
 	if err := e.playback.Lock(ctx); err != nil {
@@ -235,7 +235,7 @@ func (e *Engine) SetAudioDelay(ctx context.Context, milliseconds int) (int, erro
 
 // SetDanmaku 设置弹幕开关，返回设置后的状态。
 func (e *Engine) SetDanmaku(ctx context.Context, on bool) (bool, error) {
-	ctx, cancel := e.bind(ctx)
+	ctx, cancel := e.command(ctx)
 	defer cancel()
 	if err := e.caster.SetDanmaku(ctx, on); err != nil {
 		return false, err
@@ -246,7 +246,7 @@ func (e *Engine) SetDanmaku(ctx context.Context, on bool) (bool, error) {
 
 // SetQuality 小电视通过协议设置清晰度。
 func (e *Engine) SetQuality(ctx context.Context, quality model.Quality) error {
-	ctx, cancel := e.bind(ctx)
+	ctx, cancel := e.command(ctx)
 	defer cancel()
 	if err := e.caster.SetQuality(ctx, quality); err != nil {
 		return err
@@ -257,7 +257,7 @@ func (e *Engine) SetQuality(ctx context.Context, quality model.Quality) error {
 
 // SetChoice 同时切换清晰度和取源方式，返回生效后的选项。
 func (e *Engine) SetChoice(ctx context.Context, choice model.Choice) (model.Choice, error) {
-	ctx, cancel := e.bind(ctx)
+	ctx, cancel := e.command(ctx)
 	defer cancel()
 	if err := e.caster.SetChoice(ctx, choice); err != nil {
 		return model.Choice{}, err

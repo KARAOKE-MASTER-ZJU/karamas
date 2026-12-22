@@ -51,7 +51,7 @@ func (e *Engine) CurrentParts(ctx context.Context) (*CurrentParts, error) {
 
 // SelectPart 把当前歌曲改到指定分 P；已在播放该分 P 时返回 false。
 func (e *Engine) SelectPart(ctx context.Context, songID string, page int) (bool, error) {
-	ctx, cancel := e.bind(ctx)
+	ctx, cancel := e.command(ctx)
 	defer cancel()
 	song, err := e.playlist.CurrentSong(ctx)
 	if err != nil {

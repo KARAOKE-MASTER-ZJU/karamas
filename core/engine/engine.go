@@ -124,7 +124,13 @@ func (e *Engine) notify() {
 	}
 }
 
-// bind 让命令同时受调用方和会话的取消约束。
+// command 返回改变播放状态的命令使用的 ctx，只随会话结束而取消。页面跳转或关闭会取消调用，
+// 命令中途停下会留下只做了一半的状态，例如设备已停止、新媒体还没加载。
+func (e *Engine) command(ctx context.Context) (context.Context, context.CancelFunc) {
+	return e.bind(context.WithoutCancel(ctx))
+}
+
+// bind 让调用同时受调用方和会话的取消约束，用于查询和播放器的状态回报。
 func (e *Engine) bind(ctx context.Context) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	// AfterFunc 在另一个协程里取消，会话已结束时要当场取消，否则命令仍会发给设备。

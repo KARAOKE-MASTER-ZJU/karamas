@@ -162,7 +162,7 @@ func (c *Controller) SetRemoteEnabled(ctx context.Context, enabled bool) error {
 	if e == nil {
 		return nil
 	}
-	ctx, cancel := e.bind(ctx)
+	ctx, cancel := e.command(ctx)
 	defer cancel()
 	return e.remote.SetEnabled(ctx, enabled)
 }
