@@ -24,6 +24,7 @@ class KaramasPlugin : MyGoPlugin {
     private val playback = PlaybackPresentation()
     private val main = Handler(Looper.getMainLooper())
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var fullscreen: VideoFullscreenClient? = null
 
     // 等待权限或前台服务结果的调用。页面关闭后系统可能不再回复，由 activityEnded 结束。
     private val waiting = mutableSetOf<PluginReply>()
@@ -61,6 +62,7 @@ class KaramasPlugin : MyGoPlugin {
     private fun activityEnded(activity: Activity) {
         // 画面随页面移回应用，通知 Go 关闭控制界面。
         if (playback.close()) PluginHost.emit(ID, "playbackReturned")
+        fullscreen?.onHideCustomView()
         // 系统重建页面时保留会话，用户关闭页面时才结束。
         if (activity.isChangingConfigurations) return
         routing.stop()
@@ -101,7 +103,7 @@ class KaramasPlugin : MyGoPlugin {
             }
             "enableVideoFullscreen" -> reply.run {
                 val web = document().web
-                web.webChromeClient = VideoFullscreenClient(checkNotNull(web.webChromeClient))
+                fullscreen = VideoFullscreenClient(checkNotNull(web.webChromeClient)).also { web.webChromeClient = it }
                 success(null)
             }
             "displays" -> reply.success(JSONArray(playback.displays(activity()).map(playback::describe)))
