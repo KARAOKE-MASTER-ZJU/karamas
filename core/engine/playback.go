@@ -27,12 +27,8 @@ const (
 
 // playTask 一次在途的起播，token 是它的播放版本。
 type playTask struct {
-	token   uint64
-	ctx     context.Context
-	cancel  context.CancelCauseFunc
-	done    chan struct{}
-	outcome Outcome
-	err     error
+	token  uint64
+	cancel context.CancelCauseFunc
 }
 
 // play 播放房间切换到的歌曲；设备已在播这首时不重复投屏。
@@ -62,84 +58,57 @@ func (e *Engine) Recast() (Outcome, error) {
 	return e.runPlayback(song, token, true)
 }
 
-// runPlayback 登记起播任务并等待结果。调用时持有 Gate 的锁，由本函数释放：
-// 选定播放版本和登记任务之间不能换歌。
+// runPlayback 登记起播任务并执行，被后来的请求接管时返回 Superseded。
+// 调用时持有 Gate 的锁，由本函数释放：选定播放版本和登记任务之间不能换歌。
 func (e *Engine) runPlayback(song string, token uint64, recast bool) (Outcome, error) {
-	task := e.startPlayback(token, func(ctx context.Context) (Outcome, error) {
-		// 排队等锁也属于本次起播，后来的请求可以取消它。
-		if err := e.playback.Lock(ctx); err != nil {
-			return Superseded, nil
-		}
-		defer e.playback.Unlock()
-		if recast {
-			logger.Infof("开始重新投屏，曲目=%s，播放版本=%d", song, token)
-			timeout, cancel := context.WithTimeoutCause(ctx, recastTimeout, errRecastTimeout)
-			defer cancel()
-			ctx = timeout
-		} else {
-			logger.Infof("通知设备准备拉取路径: %s", song)
-		}
-		e.prepareDuration(ctx, song)
-		outcome, err := e.playAndConfirm(ctx, song, token)
-		if outcome == Played && err == nil {
-			e.playing.Store(true)
-		}
-		e.notify()
-		return outcome, err
-	})
+	ctx, finish := e.beginPlayback(token)
 	e.gate.Unlock()
-	if task == nil {
+	defer finish()
+	// 排队等锁也属于本次起播，后来的请求可以取消它。
+	if err := e.playback.Lock(ctx); err != nil {
 		return Superseded, nil
 	}
-	select {
-	case <-task.done:
-	case <-task.ctx.Done():
-		// 已被接管或会话结束，不等设备响应。
+	defer e.playback.Unlock()
+	if recast {
+		logger.Infof("开始重新投屏，曲目=%s，播放版本=%d", song, token)
+		timeout, cancel := context.WithTimeoutCause(ctx, recastTimeout, errRecastTimeout)
+		defer cancel()
+		ctx = timeout
+	} else {
+		logger.Infof("通知设备准备拉取路径: %s", song)
 	}
-	e.activeMu.Lock()
-	defer e.activeMu.Unlock()
-	// 被取消的调用可能比接管者更晚收尾，只能清理自己的任务。
-	if e.active != task {
-		return Superseded, nil
+	e.prepareDuration(ctx, song)
+	outcome, err := e.playAndConfirm(ctx, song, token)
+	if outcome == Played {
+		e.playing.Store(true)
 	}
-	e.active = nil
-	if e.stopped() {
-		return Superseded, nil
-	}
-	return task.outcome, task.err
+	e.notify()
+	return outcome, err
 }
 
-// startPlayback 取消上一个起播并登记新任务；同版本的任务仍在进行时返回 nil。
-func (e *Engine) startPlayback(token uint64, run func(context.Context) (Outcome, error)) *playTask {
+// beginPlayback 取消上一个起播并登记新任务。会话已结束，或同版本的任务仍在进行时，返回已取消的 ctx。
+func (e *Engine) beginPlayback(token uint64) (ctx context.Context, finish func()) {
+	ctx, cancel := context.WithCancelCause(e.ctx)
 	e.activeMu.Lock()
 	defer e.activeMu.Unlock()
-	if e.stopped() {
-		return nil
-	}
 	if e.active != nil {
 		// 房间确认乐观切歌时，保留同版本的在途起播或重投。
-		if e.active.token == token && !e.active.finished() {
-			return nil
+		if e.active.token == token {
+			cancel(errSuperseded)
+			return ctx, func() {}
 		}
 		e.active.cancel(errSuperseded)
 	}
-	ctx, cancel := context.WithCancelCause(e.ctx)
-	task := &playTask{token: token, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	task := &playTask{token, cancel}
 	e.active = task
-	go func() {
-		task.outcome, task.err = run(ctx)
-		close(task.done)
+	return ctx, func() {
 		cancel(nil)
-	}()
-	return task
-}
-
-func (t *playTask) finished() bool {
-	select {
-	case <-t.done:
-		return true
-	default:
-		return false
+		e.activeMu.Lock()
+		defer e.activeMu.Unlock()
+		// 被取消的任务可能比接管者更晚收尾，只能清理自己。
+		if e.active == task {
+			e.active = nil
+		}
 	}
 }
 
