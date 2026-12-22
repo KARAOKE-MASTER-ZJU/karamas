@@ -24,6 +24,10 @@ type App struct {
 	updates     updates
 	sessions    sessionStore
 
+	// casting 串行启动、断开和安装更新，避免停掉另一次启动刚开启的 Android 投屏服务。
+	// 持有期间会等待主线程，不能在主线程上获取。
+	casting sync.Mutex
+
 	loginMu     sync.Mutex
 	cancelLogin context.CancelFunc
 

@@ -106,6 +106,8 @@ func (a *App) InstallUpdate(ctx context.Context) error {
 	if u.pending == nil || !u.pending.downloaded {
 		return failure("UPDATE_ERROR", "请先下载更新")
 	}
+	a.casting.Lock()
+	defer a.casting.Unlock()
 	// 安装即将退出应用，先停止后台任务。
 	a.engine.Stop()
 	if err := stopCastingService(ctx); err != nil {

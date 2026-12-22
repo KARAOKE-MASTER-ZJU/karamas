@@ -118,6 +118,8 @@ func (a *App) StartCasting(ctx context.Context, args struct {
 	if err := ensureRoomAccess(ctx, server); err != nil {
 		return err
 	}
+	a.casting.Lock()
+	defer a.casting.Unlock()
 	if err := a.prepareStorage(); err != nil {
 		return err
 	}
@@ -148,6 +150,8 @@ func (a *App) StartCasting(ctx context.Context, args struct {
 
 // DisconnectCasting 结束当前会话，释放后台任务和媒体服务。
 func (a *App) DisconnectCasting(ctx context.Context) error {
+	a.casting.Lock()
+	defer a.casting.Unlock()
 	a.engine.Stop()
 	if err := localCommand.Broadcast(nil); err != nil {
 		return failure("LOCAL_COMMAND", err.Error())
