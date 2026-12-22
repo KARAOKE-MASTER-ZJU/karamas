@@ -186,7 +186,8 @@ func (d *TSDelay) Stream(r io.Reader) (io.Reader, error) {
 	if err := d.checkPrefix(prefix); err != nil {
 		return nil, err
 	}
-	return bufio.NewReaderSize(packetReader{d, buffered}, 32*PacketSize), nil
+	// 只露出 Read：io.Copy 会用 bufio.Reader 的 WriteTo 绕过缓冲，直接拿不足一个包的 p 读取。
+	return struct{ io.Reader }{bufio.NewReaderSize(packetReader{d, buffered}, 32*PacketSize)}, nil
 }
 
 // packetReader 每次读取整数个包并就地改写；外层的 bufio.Reader 保证 p 至少能放下一个包。
