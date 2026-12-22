@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sync"
 
 	"karamas/core/bilibili"
 )
@@ -18,9 +17,8 @@ import (
 // sessionAAD 加密会话的附加认证数据，与已发布版本的文件格式一致。
 var sessionAAD = []byte("karamas.bilibili.session.v1")
 
-// sessionStore 把 B 站登录会话加密保存在应用数据目录。
+// sessionStore 把 B 站登录会话加密保存在应用数据目录，不能并发使用。
 type sessionStore struct {
-	mu        sync.Mutex
 	directory string
 }
 
@@ -52,8 +50,6 @@ func decodeSession(data []byte) (*bilibili.Session, error) {
 }
 
 func (s *sessionStore) load() (*bilibili.Session, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	session, err := s.read()
 	if err != nil {
 		return nil, err
@@ -74,14 +70,10 @@ func (s *sessionStore) load() (*bilibili.Session, error) {
 }
 
 func (s *sessionStore) save(session *bilibili.Session) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	return s.write(session)
 }
 
 func (s *sessionStore) clear() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	// 退出时一并清理迁移源。
 	if err := s.removeLegacy(); err != nil {
 		return err

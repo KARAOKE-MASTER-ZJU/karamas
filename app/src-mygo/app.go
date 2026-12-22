@@ -22,7 +22,9 @@ type App struct {
 	engine      *engine.Controller
 	output      *playbackOutput
 	updates     updates
-	sessions    sessionStore
+	// sessionMu 让会话文件和内存中的登录状态一起修改。
+	sessionMu sync.Mutex
+	sessions  sessionStore
 
 	// casting 串行启动、断开和安装更新，避免停掉另一次启动刚开启的 Android 投屏服务。
 	// 持有期间会等待主线程，不能在主线程上获取。

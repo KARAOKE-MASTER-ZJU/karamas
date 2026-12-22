@@ -51,6 +51,8 @@ func (a *App) LoadBilibiliSession() (*bilibili.Session, error) {
 	if err := a.prepareStorage(); err != nil {
 		return nil, err
 	}
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
 	session, err := a.sessions.load()
 	if err != nil {
 		return nil, err
@@ -66,6 +68,8 @@ func (a *App) SaveBilibiliSession(args struct {
 	if err := a.prepareStorage(); err != nil {
 		return err
 	}
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
 	bilibili.SetSession(&args.Session)
 	return a.sessions.save(&args.Session)
 }
@@ -75,6 +79,8 @@ func (a *App) ClearBilibiliSession() error {
 	if err := a.prepareStorage(); err != nil {
 		return err
 	}
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
 	if err := a.sessions.clear(); err != nil {
 		return err
 	}
