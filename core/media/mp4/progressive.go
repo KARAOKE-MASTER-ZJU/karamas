@@ -10,8 +10,6 @@ import (
 
 // PrepareProgressive 调整普通 MP4 的音视频时间轴，媒体数据仍按原文件的范围读取。audioDelay 的含义与 PrepareDASH 相同。
 func PrepareProgressive(ctx context.Context, url string, audioDelay int) (*virtualfile.File, error) {
-	ctx, cancel := context.WithTimeout(ctx, prepareTimeout)
-	defer cancel()
 	src, err := openSource(ctx, url)
 	if err != nil {
 		return nil, err

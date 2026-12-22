@@ -14,7 +14,6 @@ import (
 
 const (
 	sourcePrefix     = 64 << 10
-	prepareTimeout   = time.Minute
 	fragmentParallel = 8
 	maxTrackMetadata = 64 << 20
 )
@@ -113,8 +112,6 @@ func loadTrack(ctx context.Context, url, name string) (*trackMetadata, error) {
 // PrepareDASH 把 DASH 分轨映射成一个可定位的普通 MP4，只下载元数据。来源 0 为视频，1 为音频。
 // audioDelay 是声音偏移毫秒数，正值延后声音，负值延后画面。
 func PrepareDASH(ctx context.Context, videoURL, audioURL string, audioDelay int) (*virtualfile.File, error) {
-	ctx, cancel := context.WithTimeout(ctx, prepareTimeout)
-	defer cancel()
 	started := time.Now()
 	var video, audio *trackMetadata
 	err := parallel.Do(ctx,
