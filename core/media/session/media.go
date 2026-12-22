@@ -98,19 +98,9 @@ func (f *file) Resource(context.Context, string) (Resource, error) {
 
 // readAt 一次读取可能跨越交织的音视频样本，所需的缓存块并发下载。
 func (f *file) readAt(ctx context.Context, p []byte, offset int64) error {
-	parts, err := f.Plan(upstream.Range{Start: offset, End: offset + int64(len(p))})
+	spans, err := f.Plan(p, offset)
 	if err != nil {
 		return err
-	}
-	spans := make([]cache.Span, 0, len(parts))
-	for _, part := range parts {
-		n := part.Range.Len()
-		if part.Header {
-			copy(p[:n], f.Prefix[part.Range.Start:part.Range.End])
-		} else {
-			spans = append(spans, cache.Span{Source: part.Source, Offset: part.Range.Start, Data: p[:n]})
-		}
-		p = p[n:]
 	}
 	return f.delay.Read(ctx, f.song, spans...)
 }

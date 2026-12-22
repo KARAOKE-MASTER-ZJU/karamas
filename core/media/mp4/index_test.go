@@ -61,17 +61,13 @@ func TestEveryPartialRangeMatchesFullFile(t *testing.T) {
 	file, _ := b.build(t)
 	sources := []string{"abcdefghi", "123456789"}
 	render := func(start, end int64) []byte {
-		parts, err := file.Plan(upstream.Range{Start: start, End: end})
+		out := make([]byte, end-start)
+		spans, err := file.Plan(out, start)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out []byte
-		for _, p := range parts {
-			if p.Header {
-				out = append(out, file.Prefix[p.Range.Start:p.Range.End]...)
-			} else {
-				out = append(out, sources[p.Source][p.Range.Start-200:p.Range.End-200]...)
-			}
+		for _, p := range spans {
+			copy(p.Data, sources[p.Source][p.Offset-200:])
 		}
 		return out
 	}
@@ -86,10 +82,8 @@ func TestEveryPartialRangeMatchesFullFile(t *testing.T) {
 			}
 		}
 	}
-	for _, r := range []upstream.Range{{Start: 0, End: file.Size + 1}, {Start: 10, End: 9}} {
-		if _, err := file.Plan(r); err == nil {
-			t.Errorf("范围 %v 应当报错", r)
-		}
+	if _, err := file.Plan(make([]byte, file.Size+1), 0); err == nil {
+		t.Error("超出文件末尾的读取应当报错")
 	}
 }
 
@@ -155,9 +149,9 @@ func TestSignedCompositionOffsetsAndSampleFlagsArePreserved(t *testing.T) {
 			t.Errorf("%s 为 %x", kind, got)
 		}
 	}
-	parts, err := file.Plan(upstream.Range{Start: int64(len(file.Prefix)), End: file.Size})
-	if err != nil || !slices.Equal(parts, []virtualfile.Part{{Range: upstream.Range{Start: 200, End: 211}}}) {
-		t.Errorf("读取计划为 %v，错误=%v", parts, err)
+	spans, err := file.Plan(make([]byte, file.Size-int64(len(file.Prefix))), int64(len(file.Prefix)))
+	if err != nil || len(spans) != 1 || spans[0].Offset != 200 || len(spans[0].Data) != 11 {
+		t.Errorf("读取计划为 %v，错误=%v", spans, err)
 	}
 }
 

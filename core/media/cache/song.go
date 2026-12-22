@@ -129,15 +129,8 @@ type piece struct {
 	data   []byte
 }
 
-// Span 从 Source 的 Offset 起填满 Data。
-type Span struct {
-	Source int
-	Offset int64
-	Data   []byte
-}
-
 // Read 填满各段数据，未缓存的块并发下载。
-func (s *Song) Read(ctx context.Context, spans ...Span) error {
+func (s *Song) Read(ctx context.Context, spans ...virtualfile.Span) error {
 	var order []key
 	pieces := make(map[key][]piece)
 	for _, span := range spans {

@@ -44,41 +44,39 @@ type File struct {
 	SeekPoints []SeekPoint
 }
 
-// Part 一次读取的组成部分：Header 为真时取自 Prefix，否则取自上游 Source。
-type Part struct {
-	Header bool
+// Span 从上游 Source 的 Offset 起填满 Data。
+type Span struct {
 	Source int
-	Range  upstream.Range
+	Offset int64
+	Data   []byte
 }
 
-// Plan 把输出范围换算成按序读取的各部分，不做网络请求。
-func (f *File) Plan(r upstream.Range) ([]Part, error) {
-	if r.Start < 0 || r.Start > r.End || r.End > f.Size {
-		return nil, upstream.Invalid("读取范围超出文件：%d-%d/%d", r.Start, r.End, f.Size)
+// Plan 从 offset 起填写 p 中属于文件头的部分，返回其余各段应从上游何处读取，不做网络请求。
+func (f *File) Plan(p []byte, offset int64) ([]Span, error) {
+	if offset < 0 || offset+int64(len(p)) > f.Size {
+		return nil, upstream.Invalid("读取范围超出文件：%d+%d/%d", offset, len(p), f.Size)
 	}
-	var parts []Part
-	p := r.Start
-	if end := min(int64(len(f.Prefix)), r.End); p < end {
-		parts = append(parts, Part{Header: true, Range: upstream.Range{Start: p, End: end}})
-		p = end
+	if offset < int64(len(f.Prefix)) {
+		n := copy(p, f.Prefix[offset:])
+		p, offset = p[n:], offset+int64(n)
 	}
-	first := sort.Search(len(f.Extents), func(i int) bool { return f.Extents[i].Output.End > p })
+	var spans []Span
+	first := sort.Search(len(f.Extents), func(i int) bool { return f.Extents[i].Output.End > offset })
 	for _, e := range f.Extents[first:] {
-		if p >= r.End {
+		if len(p) == 0 {
 			break
 		}
-		end := min(e.Output.End, r.End)
-		start := e.SourceStart + p - e.Output.Start
-		source := upstream.Range{Start: start, End: start + end - p}
-		p = end
+		n := min(e.Output.End-offset, int64(len(p)))
+		start := e.SourceStart + offset - e.Output.Start
 		// 上游连续的样本合并成一次读取。
-		if n := len(parts) - 1; n >= 0 && !parts[n].Header && parts[n].Source == e.Source && parts[n].Range.End == start {
-			parts[n].Range.End = source.End
-			continue
+		if i := len(spans) - 1; i >= 0 && spans[i].Source == e.Source && spans[i].Offset+int64(len(spans[i].Data)) == start {
+			spans[i].Data = spans[i].Data[:int64(len(spans[i].Data))+n]
+		} else {
+			spans = append(spans, Span{e.Source, start, p[:n]})
 		}
-		parts = append(parts, Part{Source: e.Source, Range: source})
+		p, offset = p[n:], offset+n
 	}
-	return parts, nil
+	return spans, nil
 }
 
 // WarmupRange 返回目标时间之前最近的关键帧或分片起点开始的预取范围。

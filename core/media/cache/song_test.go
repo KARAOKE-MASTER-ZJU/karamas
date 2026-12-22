@@ -60,7 +60,7 @@ func open(t *testing.T, o *origin, size, block int64, limit int) *Song {
 
 func read(ctx context.Context, s *Song, start, end int64) ([]byte, error) {
 	data := make([]byte, end-start)
-	return data, s.Read(ctx, Span{Offset: start, Data: data})
+	return data, s.Read(ctx, virtualfile.Span{Offset: start, Data: data})
 }
 
 func pattern(n int) []byte {

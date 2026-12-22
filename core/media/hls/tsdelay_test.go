@@ -173,17 +173,10 @@ func TestPartialReadsMatchFullOutput(t *testing.T) {
 			{Start: split - PacketSize + 25, End: split - PacketSize + 28},
 			{Start: 0, End: file.Size},
 		} {
-			parts, err := file.Plan(r)
+			got := make([]byte, r.Len())
+			spans, err := file.Plan(got, r.Start)
 			if err != nil {
 				t.Fatal(err)
-			}
-			got := make([]byte, r.Len())
-			var spans []cache.Span
-			rest := got
-			for _, part := range parts {
-				n := part.Range.Len()
-				spans = append(spans, cache.Span{Source: part.Source, Offset: part.Range.Start, Data: rest[:n]})
-				rest = rest[n:]
 			}
 			if err := d.Read(t.Context(), song, spans...); err != nil {
 				t.Fatal(err)
@@ -222,13 +215,8 @@ func TestConcatenatedRangeUsesOffsetsWithinEachSegment(t *testing.T) {
 	if file.MIME != "video/mp2t" || file.Size != 1128 {
 		t.Errorf("MIME = %s, Size = %d", file.MIME, file.Size)
 	}
-	got, err := file.Plan(upstream.Range{Start: 370, End: 571})
-	want := []virtualfile.Part{
-		{Source: 0, Range: upstream.Range{Start: 370, End: 376}},
-		{Source: 1, Range: upstream.Range{Start: 0, End: 188}},
-		{Source: 2, Range: upstream.Range{Start: 0, End: 7}},
-	}
-	if err != nil || !slices.Equal(got, want) {
+	got, err := file.Plan(make([]byte, 201), 370)
+	if err != nil || len(got) != 3 || got[0].Offset != 370 || len(got[0].Data) != 6 || got[1].Offset != 0 || len(got[1].Data) != 188 || got[2].Source != 2 || len(got[2].Data) != 7 {
 		t.Errorf("got %v, err = %v", got, err)
 	}
 }

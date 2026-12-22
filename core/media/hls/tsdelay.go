@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"karamas/core/media/cache"
+	"karamas/core/media/virtualfile"
 	"karamas/core/parallel"
 	"karamas/core/upstream"
 )
@@ -58,7 +59,7 @@ func NewCachedTSDelay(ctx context.Context, song *cache.Song, milliseconds int) (
 
 func readPrefix(ctx context.Context, song *cache.Song, source int) ([]byte, error) {
 	prefix := make([]byte, min(song.Size(source), probeBytes))
-	return prefix, song.Read(ctx, cache.Span{Source: source, Data: prefix})
+	return prefix, song.Read(ctx, virtualfile.Span{Source: source, Data: prefix})
 }
 
 // NewTSDelay 直接读取首个分片的开头。改用 HLS 播放往往是因为 HEAD 失败，因此不探测其他分片。
@@ -121,7 +122,7 @@ func (d *TSDelay) rewrite(data []byte) error {
 }
 
 // Read 从缓存读取并改写各段数据，用法与 cache.Song 的 Read 相同。
-func (d *TSDelay) Read(ctx context.Context, song *cache.Song, spans ...cache.Span) error {
+func (d *TSDelay) Read(ctx context.Context, song *cache.Song, spans ...virtualfile.Span) error {
 	if d == nil || d.ticks == 0 {
 		return song.Read(ctx, spans...)
 	}
@@ -130,7 +131,7 @@ func (d *TSDelay) Read(ctx context.Context, song *cache.Song, spans ...cache.Spa
 	})
 }
 
-func (d *TSDelay) read(ctx context.Context, song *cache.Song, span cache.Span) error {
+func (d *TSDelay) read(ctx context.Context, song *cache.Song, span virtualfile.Span) error {
 	if err := d.checkSource(ctx, song, span.Source); err != nil {
 		return err
 	}
@@ -142,7 +143,7 @@ func (d *TSDelay) read(ctx context.Context, song *cache.Song, span cache.Span) e
 	if whole := end - start; whole != size {
 		data = make([]byte, whole)
 	}
-	if err := song.Read(ctx, cache.Span{Source: span.Source, Offset: start, Data: data}); err != nil {
+	if err := song.Read(ctx, virtualfile.Span{Source: span.Source, Offset: start, Data: data}); err != nil {
 		return err
 	}
 	if err := d.rewrite(data); err != nil {
