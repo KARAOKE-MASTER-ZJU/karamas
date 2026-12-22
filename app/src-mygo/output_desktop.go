@@ -199,7 +199,9 @@ func (o *playbackOutput) detach(ctx context.Context) error {
 	w.SetTitle(playbackTitle)
 	w.SetMinimumSize(320, 180)
 	area := mygo.Screen.DisplayMatching(origin.bounds).WorkArea
-	width, height := min(playbackWidth, area.Width), min(playbackHeight, area.Height)
+	w.SetContentSize(playbackWidth, playbackHeight)
+	width, height := w.Size()
+	width, height = min(width, area.Width), min(height, area.Height)
 	w.SetBounds(mygo.Rectangle{
 		X: area.X + (area.Width-width)/2, Y: area.Y + (area.Height-height)/2, Width: width, Height: height,
 	})
