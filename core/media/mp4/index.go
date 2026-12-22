@@ -23,8 +23,12 @@ type indexTrack struct {
 	id        uint32
 	trak      box
 	timescale uint32
-	defaults  sampleDefaults
-	samples   []sample
+	// movieScale 来源文件 mvhd 的时间刻度，编辑列表的时长以它为单位。
+	movieScale uint32
+	defaults   sampleDefaults
+	samples    []sample
+	// blank 原编辑列表开头的空白毫秒数，由 build 写入。
+	blank int64
 }
 
 // newBuilder 使用首个媒体源的初始化信息创建 builder，来源编号为 0。
@@ -47,12 +51,20 @@ func (b *builder) addSource(source int, moov []byte) error {
 	if err != nil {
 		return err
 	}
+	mvhd, err := child(root, "mvhd")
+	if err != nil {
+		return err
+	}
+	movie, err := parseTimeHeader(mvhd)
+	if err != nil {
+		return err
+	}
 	traks, err := childrenOf(root, "trak")
 	if err != nil {
 		return err
 	}
 	for _, trak := range traks {
-		t := &indexTrack{source: source, trak: trak}
+		t := &indexTrack{source: source, trak: trak, movieScale: movie.timescale}
 		if t.id, t.timescale, err = trackHeader(trak); err != nil {
 			return err
 		}
@@ -184,7 +196,7 @@ func (b *builder) layout(file *virtualfile.File, moov box, position int64) (poin
 	}
 	// 定位提示只用于预取，从画面关键帧开始；接收端仍按样本表精确定位。
 	video = max(video, 0)
-	shift := int64(max(-b.audioDelay, 0))
+	shift := int64(max(-b.audioDelay, 0)) + b.tracks[video].blank
 	next := make([]int, len(b.tracks))
 	for {
 		selected := -1
@@ -309,9 +321,12 @@ func (t *indexTrack) build(id, movieScale uint32, audioDelay int) (_ box, presen
 	if err != nil {
 		return nil, 0, err
 	}
-	if trak, err = closeEdit(trak, scaled); err != nil {
+	trak, blank, err := closeEdits(trak, t.movieScale, movieScale, scaled)
+	if err != nil {
 		return nil, 0, err
 	}
+	t.blank = int64(blank * 1000 / uint64(movieScale))
+	presentation = blank + delay + scaled
 	if delay != 0 {
 		if trak, err = delayTrack(trak, delay, scaled); err != nil {
 			return nil, 0, err
@@ -321,7 +336,7 @@ func (t *indexTrack) build(id, movieScale uint32, audioDelay int) (_ box, presen
 	if err != nil {
 		return nil, 0, err
 	}
-	if tkhd, err = withDuration(tkhd, scaled+delay); err != nil {
+	if tkhd, err = withDuration(tkhd, presentation); err != nil {
 		return nil, 0, err
 	}
 	h, err := parseTimeHeader(tkhd)
@@ -330,46 +345,63 @@ func (t *indexTrack) build(id, movieScale uint32, audioDelay int) (_ box, presen
 	}
 	be.PutUint32(tkhd[h.trackIDOffset:], id)
 	trak, err = replace(trak, "tkhd", tkhd)
-	return trak, scaled + delay, err
+	return trak, presentation, err
 }
 
-// closeEdit 补上编辑列表的时长。DASH 用时长 0 表示不限，普通 MP4 会当成空内容；媒体起点保持不变。
-func closeEdit(trak box, duration uint64) (box, error) {
+// maxEditTicks 编辑列表时长的上限，换算成毫秒或累加时不会溢出。
+const maxEditTicks = math.MaxInt64 / 2000
+
+// closeEdits 补上编辑列表的时长，并换算成输出文件的时间刻度。DASH 用时长 0 表示不限，普通 MP4 会当成空内容；
+// 媒体起点保持不变。只支持播放一段媒体，之前可以有空白，返回空白的总时长。
+func closeEdits(trak box, from, to uint32, duration uint64) (_ box, blank uint64, err error) {
 	children, err := parse(trak.body())
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	edts := find(children, "edts")
 	if edts == nil {
-		return trak, nil
+		return trak, 0, nil
 	}
 	elst, err := child(edts, "elst")
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	edits, err := parseEdits(elst)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	if len(edits) != 1 {
-		return nil, upstream.Invalid("不支持多段编辑列表")
-	}
-	if edits[0].duration != 0 {
-		return trak, nil
+	last := len(edits) - 1
+	if last < 0 {
+		return nil, 0, upstream.Invalid("编辑列表为空")
 	}
 	closed := append(box(nil), elst...)
-	entry := closed.body()[8:]
-	if closed.body()[0] == 1 {
-		be.PutUint64(entry, duration)
-	} else if duration <= math.MaxUint32 {
-		be.PutUint32(entry, uint32(duration))
-	} else {
-		return nil, upstream.Invalid("编辑列表时长溢出")
+	entries := closed.body()[8:]
+	for i, e := range edits {
+		if (e.time == -1) != (i < last) {
+			return nil, 0, upstream.Invalid("不支持多段编辑列表")
+		}
+		length, ok := scale(e.duration, uint64(to), uint64(from), false)
+		if e.duration == 0 && i == last {
+			length = duration
+		}
+		if i < last {
+			blank += length
+		}
+		entry := entries[i*len(entries)/len(edits):]
+		switch version := closed.body()[0]; {
+		case !ok || length > maxEditTicks || blank > maxEditTicks || version == 0 && length > math.MaxUint32:
+			return nil, 0, upstream.Invalid("编辑列表时长溢出")
+		case version == 0:
+			be.PutUint32(entry, uint32(length))
+		default:
+			be.PutUint64(entry, length)
+		}
 	}
 	if edts, err = replace(edts, "elst", closed); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return replace(trak, "edts", edts)
+	trak, err = replace(trak, "edts", edts)
+	return trak, blank, err
 }
 
 // sampleTable 生成样本表，编码配置 stsd 原样保留，每个样本单独成块。

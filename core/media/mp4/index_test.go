@@ -103,6 +103,43 @@ func TestOpenEndedEditGetsDurationWithoutLosingEncoderDelay(t *testing.T) {
 	}
 }
 
+// 编码器用开头的空白对齐音画，须计入时长；设置声音偏移时延长这段空白，部分播放器只识别一段。
+func TestLeadingBlankEditDelaysTrack(t *testing.T) {
+	b := fixtureBuilder(t, true)
+	b.mustAdd(t, 0, fragment(0, 1, 3, 100))
+	track := b.tracks[0]
+	track.movieScale = 500
+	blank := uint32(math.MaxUint32) // 媒体时间 -1
+	edts := makeBox("edts", makeBox("elst", ints(0, 2, 10, blank, normalRate, 0, 100, normalRate)))
+	trak, err := replace(track.trak, "edts", edts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	track.trak = trak
+	file, moov := b.build(t)
+	edits, err := parseEdits(mustChild(t, moov, "trak", "edts", "elst"))
+	if err != nil || !slices.Equal(edits, []edit{{20, -1, normalRate}, {3000, 100, normalRate}}) {
+		t.Errorf("编辑列表为 %v，错误=%v", edits, err)
+	}
+	for _, path := range [][]string{{"mvhd"}, {"trak", "tkhd"}} {
+		if h, err := parseTimeHeader(mustChild(t, moov, path...)); err != nil || h.duration != 3020 {
+			t.Errorf("%v 的时长为 %d，错误=%v", path, h.duration, err)
+		}
+	}
+	if got := file.SeekPoints[0].Milliseconds; got != 20 {
+		t.Errorf("首个关键帧在 %d 毫秒", got)
+	}
+
+	delayed, err := delayTrack(mustChild(t, moov, "trak"), 50, 3000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edits, err = parseEdits(mustChild(t, delayed, "edts", "elst"))
+	if err != nil || !slices.Equal(edits, []edit{{70, -1, normalRate}, {3000, 100, normalRate}}) {
+		t.Errorf("加入偏移后的编辑列表为 %v，错误=%v", edits, err)
+	}
+}
+
 func TestSignedCompositionOffsetsAndSampleFlagsArePreserved(t *testing.T) {
 	b := fixtureBuilder(t, false)
 	negative := uint32(math.MaxUint32 - 19) // -20

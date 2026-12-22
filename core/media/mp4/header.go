@@ -107,7 +107,7 @@ func parseEdits(elst box) ([]edit, error) {
 	return edits, nil
 }
 
-// delayTrack 在原编辑列表前加入空白时间，保留编码器裁剪和播放速率。presentation 是没有编辑列表时的播放时长。
+// delayTrack 在原编辑列表前加入空白时间或延长已有的空白，保留编码器裁剪和播放速率。presentation 是没有编辑列表时的播放时长。
 func delayTrack(trak box, delay, presentation uint64) (box, error) {
 	children, err := parse(trak.body())
 	if err != nil {
@@ -126,7 +126,13 @@ func delayTrack(trak box, delay, presentation uint64) (box, error) {
 		if err != nil {
 			return nil, err
 		}
-		edits = append(edits, previous...)
+		if len(previous) > 0 && previous[0].time == -1 {
+			// 开头已有空白时合并，部分播放器只识别一段。
+			previous[0].duration += delay
+			edits = previous
+		} else {
+			edits = append(edits, previous...)
+		}
 	}
 	body := []byte{1, 0, 0, 0}
 	body = be.AppendUint32(body, uint32(len(edits)))
