@@ -122,7 +122,10 @@ func (d *TSDelay) rewrite(data []byte) error {
 
 // Read 从缓存读取并改写各段数据，用法与 cache.Song 的 Read 相同。
 func (d *TSDelay) Read(ctx context.Context, song *cache.Song, spans ...cache.Span) error {
-	return parallel.Each(ctx, len(spans), len(spans), func(ctx context.Context, i int) error {
+	if d == nil || d.ticks == 0 {
+		return song.Read(ctx, spans...)
+	}
+	return parallel.Each(ctx, 4, len(spans), func(ctx context.Context, i int) error {
 		return d.read(ctx, song, spans[i])
 	})
 }
@@ -182,36 +185,22 @@ func (d *TSDelay) Stream(r io.Reader) (io.Reader, error) {
 	if err := d.checkPrefix(prefix); err != nil {
 		return nil, err
 	}
-	return &delayedStream{delay: d, source: buffered}, nil
+	return bufio.NewReaderSize(packetReader{d, buffered}, 32*PacketSize), nil
 }
 
-type delayedStream struct {
+// packetReader 每次读取整数个包并就地改写；外层的 bufio.Reader 保证 p 至少能放下一个包。
+type packetReader struct {
 	delay  *TSDelay
-	source *bufio.Reader
-	buffer [32 * PacketSize]byte
-	ready  []byte
-	err    error
+	source io.Reader
 }
 
-func (s *delayedStream) Read(p []byte) (int, error) {
-	if len(s.ready) == 0 {
-		if s.err != nil {
-			return 0, s.err
-		}
-		n, err := io.ReadFull(s.source, s.buffer[:])
-		if err == io.ErrUnexpectedEOF {
-			err = io.EOF
-		}
-		s.ready, s.err = s.buffer[:n], err
-		if err := s.delay.rewrite(s.ready); err != nil {
-			s.ready, s.err = nil, err
-			return 0, err
-		}
+func (r packetReader) Read(p []byte) (int, error) {
+	n, err := io.ReadFull(r.source, p[:len(p)/PacketSize*PacketSize])
+	if err == io.ErrUnexpectedEOF {
+		err = io.EOF
 	}
-	n := copy(p, s.ready)
-	s.ready = s.ready[n:]
-	if n == 0 && len(p) > 0 {
-		return 0, s.err
+	if err := r.delay.rewrite(p[:n]); err != nil {
+		return 0, err
 	}
-	return n, nil
+	return n, err
 }

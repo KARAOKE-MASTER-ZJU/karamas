@@ -7,7 +7,6 @@ import (
 	"karamas/core/media/cache"
 	"karamas/core/media/hls"
 	"karamas/core/media/virtualfile"
-	"karamas/core/parallel"
 	"karamas/core/upstream"
 )
 
@@ -81,8 +80,6 @@ type file struct {
 	song *cache.Song
 	// delay 可以调整声音偏移的 TS；其他格式的偏移已写入文件头。
 	delay *hls.TSDelay
-	// audioDelay 会话要求的声音偏移，为 0 时不改写内容。
-	audioDelay int
 }
 
 func (s *Session) newFile(f *virtualfile.File, segmentReferer string) (*file, error) {
@@ -90,7 +87,7 @@ func (s *Session) newFile(f *virtualfile.File, segmentReferer string) (*file, er
 	if err != nil {
 		return nil, err
 	}
-	return &file{File: f, song: song, audioDelay: s.audioDelay}, nil
+	return &file{File: f, song: song}, nil
 }
 
 func (f *file) MIME() string       { return f.File.MIME }
@@ -115,12 +112,7 @@ func (f *file) readAt(ctx context.Context, p []byte, offset int64) error {
 		}
 		p = p[n:]
 	}
-	if f.delay == nil || f.audioDelay == 0 {
-		return f.song.Read(ctx, spans...)
-	}
-	return parallel.Each(ctx, 4, len(spans), func(ctx context.Context, i int) error {
-		return f.delay.Read(ctx, f.song, spans[i])
-	})
+	return f.delay.Read(ctx, f.song, spans...)
 }
 
 // tracks 音视频分轨生成的 HLS。
