@@ -180,14 +180,14 @@ func TestAcFunLinks(t *testing.T) {
 		"https://www.acfun.cn.example/v/ac4621380":                "其他站点",
 		"https://media.example/?from=https://acfun.cn/v/ac123456": "其他站点",
 	} {
-		video, err := parseAcFun(song)
+		video, err := ParseAcFun(song)
 		got := "其他站点"
 		if err != nil {
 			got = ""
 		} else if video != nil {
 			got = fmt.Sprint(video.url, " ", video.part)
 		}
-		if got != want || IsAcFun(song) == (want == "其他站点") {
+		if got != want {
 			t.Errorf("%s：得到 %q，%v", song, got, err)
 		}
 	}
@@ -210,7 +210,7 @@ func TestAcFunPage(t *testing.T) {
 	})
 	html := "<script>window.pageInfo = window.videoInfo = " + info + "; other({});</script>"
 	parse := func(song string) ([]acfunStream, error) {
-		video, err := parseAcFun(song)
+		video, err := ParseAcFun(song)
 		if err != nil {
 			t.Fatal(err)
 		}

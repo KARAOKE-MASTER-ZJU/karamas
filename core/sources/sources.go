@@ -25,7 +25,7 @@ func Qualities(ctx context.Context, song string) ([]model.MediaQuality, error) {
 			{QN: uint32(model.P1080), Label: model.P1080.Label(), Formats: formats},
 		}, nil
 	}
-	video, err := parseAcFun(song)
+	video, err := ParseAcFun(song)
 	if err != nil {
 		return nil, err
 	}
@@ -82,13 +82,13 @@ func ResolveDirect(ctx context.Context, song string, preferred model.Choice, mod
 	if IsYouTube(song) {
 		return nil, unavailable
 	}
-	if acfun, err := parseAcFun(song); err != nil {
+	if acfun, err := ParseAcFun(song); err != nil {
 		return nil, err
 	} else if acfun != nil {
 		if !allowsHLS {
 			return nil, unavailable
 		}
-		vod, err := acfun.resolve(ctx, preferred.Quality)
+		vod, err := acfun.Resolve(ctx, preferred.Quality)
 		if err != nil {
 			return nil, err
 		}

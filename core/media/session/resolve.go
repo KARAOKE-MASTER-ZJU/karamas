@@ -22,8 +22,10 @@ const prepareTimeout = time.Minute
 
 // resolve 识别歌曲来源，选择可用的清晰度和取源方式并准备媒体。
 func (s *Session) resolve(ctx context.Context) (Media, error) {
-	if sources.IsAcFun(s.Song) {
-		vod, err := sources.ResolveAcFun(ctx, s.Song, s.Preferred.Quality)
+	if video, err := sources.ParseAcFun(s.Song); err != nil {
+		return nil, err
+	} else if video != nil {
+		vod, err := video.Resolve(ctx, s.Preferred.Quality)
 		if err != nil {
 			return nil, err
 		}

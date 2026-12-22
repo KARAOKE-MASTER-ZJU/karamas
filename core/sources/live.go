@@ -27,7 +27,7 @@ func ResolveLive(ctx context.Context, song string) (*live.Source, error) {
 	if err != nil || page.Scheme != "http" && page.Scheme != "https" || SupportsSplitTracks(song) {
 		return nil, nil
 	}
-	if video, err := parseAcFun(song); video != nil || err != nil {
+	if video, err := ParseAcFun(song); video != nil || err != nil {
 		return nil, err
 	}
 	if slices.Contains(mediaExtensions, strings.ToLower(path.Ext(page.EscapedPath()))) {

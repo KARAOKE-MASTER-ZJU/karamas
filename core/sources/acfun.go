@@ -17,16 +17,16 @@ import (
 
 const acfunReferer = "https://www.acfun.cn/"
 
-// acfunVideo A 站视频的一个分 P，part 从 1 开始。
-type acfunVideo struct {
+// AcFun A 站视频的一个分 P，part 从 1 开始。
+type AcFun struct {
 	url  *url.URL
 	part int
 }
 
 var errAcFunURL = upstream.Invalid("请使用 A 站视频链接，例如 https://www.acfun.cn/v/ac4621380")
 
-// parseAcFun 解析 A 站视频链接；不是 A 站地址时返回 nil，是 A 站但不是视频页时报错。
-func parseAcFun(song string) (*acfunVideo, error) {
+// ParseAcFun 解析 A 站视频链接；不是 A 站地址时返回 nil，是 A 站但不是视频页时报错，避免被当作媒体直链。
+func ParseAcFun(song string) (*AcFun, error) {
 	u, err := url.Parse(song)
 	if err != nil {
 		return nil, nil
@@ -48,13 +48,7 @@ func parseAcFun(song string) (*acfunVideo, error) {
 	if err1 != nil || err2 != nil || aid == 0 || part == 0 {
 		return nil, errAcFunURL
 	}
-	return &acfunVideo{&url.URL{Scheme: "https", Host: "www.acfun.cn", Path: path}, int(part)}, nil
-}
-
-// IsAcFun 报告是否为 A 站地址。已识别的 A 站网页即使格式有误，也返回 true，避免被当作媒体直链。
-func IsAcFun(song string) bool {
-	video, err := parseAcFun(song)
-	return video != nil || err != nil
+	return &AcFun{&url.URL{Scheme: "https", Host: "www.acfun.cn", Path: path}, int(part)}, nil
 }
 
 var acfunQualities = map[string]model.Quality{
@@ -111,7 +105,7 @@ func acfunPageInfo(html string) (*acfunInfo, error) {
 	return nil, upstream.Invalid("A 站页面缺少有效的视频信息")
 }
 
-func (v *acfunVideo) parsePage(html string) ([]acfunStream, error) {
+func (v *AcFun) parsePage(html string) ([]acfunStream, error) {
 	info, err := acfunPageInfo(html)
 	if err != nil {
 		return nil, err
@@ -158,7 +152,7 @@ func (v *acfunVideo) parsePage(html string) ([]acfunStream, error) {
 	return streams, nil
 }
 
-func (v *acfunVideo) streams(ctx context.Context) ([]acfunStream, error) {
+func (v *AcFun) streams(ctx context.Context) ([]acfunStream, error) {
 	_, body, err := upstream.Fetch(ctx, v.url, acfunReferer, maxPageBytes)
 	if err != nil {
 		return nil, err
@@ -169,7 +163,7 @@ func (v *acfunVideo) streams(ctx context.Context) ([]acfunStream, error) {
 	return v.parsePage(string(body))
 }
 
-func (v *acfunVideo) qualities(ctx context.Context) ([]model.MediaQuality, error) {
+func (v *AcFun) qualities(ctx context.Context) ([]model.MediaQuality, error) {
 	streams, err := v.streams(ctx)
 	if err != nil {
 		return nil, err
@@ -189,20 +183,8 @@ func chooseStream(streams []acfunStream, preferred model.Quality) acfunStream {
 	})
 }
 
-// ResolveAcFun 取得 A 站视频指定分 P 的点播清单。
-func ResolveAcFun(ctx context.Context, song string, quality model.Quality) (*hls.VOD, error) {
-	video, err := parseAcFun(song)
-	if err != nil {
-		return nil, err
-	}
-	if video == nil {
-		return nil, errAcFunURL
-	}
-	return video.resolve(ctx, quality)
-}
-
-// resolve 依次尝试选定档位的主地址和备用地址。
-func (v *acfunVideo) resolve(ctx context.Context, preferred model.Quality) (*hls.VOD, error) {
+// Resolve 取得最接近 preferred 的一档的点播清单，依次尝试主地址和备用地址。
+func (v *AcFun) Resolve(ctx context.Context, preferred model.Quality) (*hls.VOD, error) {
 	streams, err := v.streams(ctx)
 	if err != nil {
 		return nil, err
