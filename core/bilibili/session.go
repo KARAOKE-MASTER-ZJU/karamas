@@ -15,21 +15,8 @@ type Session struct {
 
 var current atomic.Pointer[Session]
 
-// SetSession 更新取源使用的登录会话，退出登录时传 nil。
-func SetSession(s *Session) {
-	if s != nil {
-		s = new(*s)
-	}
-	current.Store(s)
-}
-
-// CurrentSession 返回当前登录会话，未登录时为 nil。
-func CurrentSession() *Session {
-	if s := current.Load(); s != nil {
-		return new(*s)
-	}
-	return nil
-}
+// SetSession 更新取源使用的登录会话，退出登录时传 nil。传入后不能再修改 s。
+func SetSession(s *Session) { current.Store(s) }
 
 // Expired 报告会话是否过期。
 func (s *Session) Expired() bool {
