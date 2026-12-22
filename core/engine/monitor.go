@@ -114,7 +114,6 @@ func (e *Engine) ReportLocal(ctx context.Context, report local.Report) (bool, er
 	if ok, err := player.Report(report); err != nil || !ok {
 		return false, err
 	}
-	e.revision++
 	failed := report.Error != nil
 	settled := !report.Seeking && !failed
 	playing := !report.Paused && !report.Ended && !failed

@@ -33,7 +33,6 @@ type fakeCaster struct {
 	volumeErr error
 	songs     []string
 	snapshot  *cast.Snapshot
-	progress  func() (cast.Progress, error)
 	refresh   func(context.Context)
 	frozen    bool
 	volumes   []int
@@ -48,7 +47,6 @@ func newFake(hardware bool) *fakeCaster {
 		started:    make(chan string, 10),
 		reply:      make(chan struct{}, 10),
 		readVolume: -1,
-		progress:   func() (cast.Progress, error) { return cast.Progress{Total: 180}, nil },
 	}
 }
 
@@ -66,7 +64,7 @@ func (f *fakeCaster) Kind() cast.Kind {
 }
 
 func (f *fakeCaster) Capabilities() cast.Capabilities {
-	return cast.Capabilities{HardwareProgress: f.hardware, Seek: true, AbsoluteVolume: f.hardware}
+	return cast.Capabilities{Seek: true, AbsoluteVolume: f.hardware}
 }
 
 func (f *fakeCaster) PlaySong(ctx context.Context, song string) error {
@@ -96,13 +94,6 @@ func (f *fakeCaster) Pause(context.Context) error     { return f.setPlaying(fals
 func (f *fakeCaster) Stop(context.Context) error      { return nil }
 func (f *fakeCaster) Seek(context.Context, int) error { return nil }
 func (f *fakeCaster) FreezeProgress()                 { f.with(func() { f.frozen = true }) }
-
-func (f *fakeCaster) Progress(context.Context) (cast.Progress, error) {
-	f.mu.Lock()
-	query := f.progress
-	f.mu.Unlock()
-	return query()
-}
 
 func (f *fakeCaster) Refresh(ctx context.Context) {
 	if f.refresh != nil {
@@ -162,7 +153,7 @@ func playingEngine(t *testing.T, caster cast.Caster) *Engine {
 	e := newTestEngine(t, caster, "http://127.0.0.1:1")
 	e.withGate(func(g *playlist.Gate) {
 		g.SwitchTo(song("A"))
-		if !g.PlaySucceeded(g.Revision(), false, time.Now()) {
+		if !g.PlaySucceeded(g.Revision()) {
 			t.Fatal("起播未确认")
 		}
 	})
@@ -173,7 +164,7 @@ func playingEngine(t *testing.T, caster cast.Caster) *Engine {
 func switchedEngine(t *testing.T, caster cast.Caster) *Engine {
 	e := playingEngine(t, caster)
 	e.withGate(func(g *playlist.Gate) {
-		g.Filter(g.Revision(), 240, 300)
+		g.Filter(240, 300)
 		if !g.ObserveProgress(300, 300) {
 			t.Fatal("A 播完时未触发切歌")
 		}
@@ -245,7 +236,7 @@ func TestRetryAfterFailedPlayback(t *testing.T) {
 			expect(t, played{outcome, err}, Played)
 			expectSongs(t, f, "B", "B")
 			e.withGate(func(g *playlist.Gate) {
-				if current, total := g.Filter(g.Revision(), 0, 180); current != 0 || total != 180 {
+				if current, total := g.Filter(0, 180); current != 0 || total != 180 {
 					t.Fatalf("起播后进度为 %d/%d", current, total)
 				}
 				if !g.ObserveProgress(180, 180) {
@@ -265,7 +256,7 @@ func TestRecastPreemptsPlaybackAndMasksOldProgress(t *testing.T) {
 	receive(t, f.started)
 	expect(t, receive(t, old), Superseded)
 	e.withGate(func(g *playlist.Gate) {
-		if current, total := g.Filter(g.Revision(), 298, 300); current != -1 || total != -1 {
+		if current, total := g.Filter(298, 300); current != -1 || total != -1 {
 			t.Fatalf("起播期间漏过旧进度 %d/%d", current, total)
 		}
 		if g.ObserveProgress(298, 300) {
@@ -387,7 +378,7 @@ func TestLateConfirmationCannotReleaseNewerSwitch(t *testing.T) {
 		if g.ObserveProgress(300, 300) {
 			t.Fatal("旧确认重新启用了自动切歌")
 		}
-		if current, _ := g.Filter(g.Revision(), 0, 180); current != -1 {
+		if current, _ := g.Filter(0, 180); current != -1 {
 			t.Fatal("旧确认解除了新歌的等待状态")
 		}
 	})
@@ -406,7 +397,7 @@ func TestDevicePauseDrivesDisplayAndToggle(t *testing.T) {
 	f := newFake(false)
 	f.snapshot = &cast.Snapshot{Progress: cast.Progress{Current: 37, Total: 212}}
 	e := playingEngine(t, f)
-	if current, total := e.sampleProgress(t.Context()); current != 37 || total != 212 {
+	if current, total := e.sampleProgress(); current != 37 || total != 212 {
 		t.Fatalf("进度为 %d/%d", current, total)
 	}
 	if e.Playing() {
@@ -420,9 +411,6 @@ func TestDevicePauseDrivesDisplayAndToggle(t *testing.T) {
 	if !e.Playing() {
 		t.Fatal("没有快照时丢失了播放状态")
 	}
-	if current, total := e.sampleProgress(t.Context()); current != 0 || total != 180 {
-		t.Fatalf("没有快照时进度为 %d/%d", current, total)
-	}
 }
 
 // 设备查询迟迟不返回时，独立采样仍须更新显示并触发末尾切歌；暂停时保留切歌机会。
@@ -433,7 +421,7 @@ func TestPendingDeviceQueryDoesNotBlockProgress(t *testing.T) {
 		f.snapshot = &cast.Snapshot{Progress: cast.Progress{Current: 178, Total: 180}}
 		e := playingEngine(t, f)
 		go e.every(time.Second, e.refreshPlayback)
-		go e.every(time.Second, func(ctx context.Context) { e.sampleProgress(ctx) })
+		go e.every(time.Second, func(context.Context) { e.sampleProgress() })
 		synctest.Wait()
 		if state := e.State(); state.Current != 178 || state.Total != 180 {
 			t.Fatalf("进度为 %d/%d", state.Current, state.Total)
@@ -453,62 +441,6 @@ func TestPendingDeviceQueryDoesNotBlockProgress(t *testing.T) {
 			}
 		})
 	})
-}
-
-func TestQueryFailureKeepsProgressUntilSongChanges(t *testing.T) {
-	f := newFake(false)
-	f.progress = func() (cast.Progress, error) { return cast.Progress{Current: 30, Total: 180}, nil }
-	e := playingEngine(t, f)
-	e.sampleProgress(t.Context())
-	f.with(func() {
-		f.progress = func() (cast.Progress, error) { return cast.Progress{}, errors.New("查询失败") }
-	})
-	e.sampleProgress(t.Context())
-	if state := e.State(); state.Current != 30 {
-		t.Fatalf("查询失败后进度为 %d", state.Current)
-	}
-	e.withGate(func(g *playlist.Gate) { g.SwitchTo(song("B")) })
-	if state := e.State(); state.Current != -1 {
-		t.Fatalf("换歌后仍显示 %d", state.Current)
-	}
-}
-
-func TestLateQueryIsDiscarded(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		during func(t *testing.T, e *Engine)
-		song   string
-		want   int
-	}{
-		{"定位之后", func(t *testing.T, e *Engine) {
-			if err := e.Seek(t.Context(), 20); err != nil {
-				t.Fatal(err)
-			}
-		}, "A", 20},
-		{"换歌之后", func(t *testing.T, e *Engine) {
-			e.withGate(func(g *playlist.Gate) {
-				g.SwitchTo(song("B"))
-				g.PlaySucceeded(g.Revision(), false, time.Now())
-				g.Filter(g.Revision(), 0, 180)
-			})
-		}, "B", 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFake(false)
-			f.progress = func() (cast.Progress, error) { return cast.Progress{Current: 30, Total: 180}, nil }
-			e := playingEngine(t, f)
-			e.sampleProgress(t.Context())
-			f.progress = func() (cast.Progress, error) {
-				tc.during(t, e)
-				return cast.Progress{Current: 178, Total: 180}, nil
-			}
-			e.sampleProgress(t.Context())
-			state := e.State()
-			if state.Song.URL != tc.song || state.Current != tc.want {
-				t.Fatalf("显示 %s 的 %d 秒，应为 %s 的 %d 秒", state.Song.URL, state.Current, tc.song, tc.want)
-			}
-		})
-	}
 }
 
 func TestVolumeCommandsAndDeviceReports(t *testing.T) {
@@ -647,7 +579,7 @@ func TestNativeScrubbingAndPauseDoNotAdvance(t *testing.T) {
 		var fired bool
 		e.withGate(func(g *playlist.Gate) {
 			fired = !g.ObserveFinished()
-			g.PlaySucceeded(g.Revision(), false, time.Now())
+			g.PlaySucceeded(g.Revision())
 		})
 		return fired
 	}
@@ -657,26 +589,26 @@ func TestNativeScrubbingAndPauseDoNotAdvance(t *testing.T) {
 		func(r *local.Report) { r.Seeking, r.Ended = true, true },
 	} {
 		report(apply)
-		e.sampleProgress(t.Context())
+		e.sampleProgress()
 		if advances() {
 			t.Fatal("原生操作期间已提前触发切歌")
 		}
 	}
 	report(func(r *local.Report) { r.Paused = false })
-	e.sampleProgress(t.Context())
+	e.sampleProgress()
 	if !advances() {
 		t.Fatal("恢复播放后未按进度切歌")
 	}
 	// 松开末尾的滑块后，即使处于暂停状态也允许结束切歌。
 	report(func(r *local.Report) { r.Ended = true })
-	e.sampleProgress(t.Context())
+	e.sampleProgress()
 	if !advances() {
 		t.Fatal("播放完成后未切歌")
 	}
 	// 旧曲还在播放时新歌已进入队列同步，原生播放事件不能解除新歌的等待状态。
 	e.withGate(func(g *playlist.Gate) { g.SwitchTo(song("B")) })
 	report(func(r *local.Report) { r.Paused, r.Ended = false, true })
-	if current, _ := e.sampleProgress(t.Context()); current != -1 {
+	if current, _ := e.sampleProgress(); current != -1 {
 		t.Fatalf("新歌起播前显示了旧进度 %d", current)
 	}
 }

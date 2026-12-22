@@ -1,16 +1,9 @@
 package playlist
 
-import (
-	"sync"
-	"time"
-)
+import "sync"
 
-const (
-	// staleProgressWindow DLNA 设备起播后，仍可能读到上一首进度的时间。
-	staleProgressWindow = 3 * time.Second
-	// endMargin 离结束不超过这么多秒时自动切歌。
-	endMargin = 2
-)
+// endMargin 离结束不超过这么多秒时自动切歌。
+const endMargin = 2
 
 type phase int
 
@@ -19,8 +12,6 @@ const (
 	// phaseAwaiting 已换歌，设备还没有确认起播。
 	phaseAwaiting
 	phaseFailed
-	// phaseProtected 设备已起播，等它的进度回到开头或 protectUntil。
-	phaseProtected
 )
 
 // Gate 记录设备正在播放（或正要播放）的歌曲，过滤切歌前后不可信的进度。
@@ -31,12 +22,9 @@ type Gate struct {
 	song *Song
 	// current、total 最近的有效进度，没有时为 -1。
 	current, total int
-	// lastCurrent 最近读到的位置，换歌后仍保留；baseline 是换歌前的位置，用来识别进度回到开头。没有时为 -1。
-	lastCurrent, baseline int
-	phase                 phase
-	protectUntil          time.Time
-	halted                bool
-	revision              uint64
+	phase          phase
+	halted         bool
+	revision       uint64
 	// advanced 本次播放已触发过自动切歌，起播成功后才重新启用。
 	advanced bool
 	// cancelAdvance 取消不知道下一首时发出的切歌请求，设备重新起播后不能再切。
@@ -44,10 +32,10 @@ type Gate struct {
 }
 
 func newGate() *Gate {
-	return &Gate{current: -1, total: -1, lastCurrent: -1, baseline: -1, cancelAdvance: func() {}}
+	return &Gate{current: -1, total: -1, cancelAdvance: func() {}}
 }
 
-// Revision 歌曲或播放实例变化时递增，用于丢弃变化前发出的查询。
+// Revision 歌曲或播放实例变化时递增，用于识别变化前发出的命令。
 func (g *Gate) Revision() uint64 { return g.revision }
 
 // Song 返回设备当前歌曲，没有时为 nil。
@@ -64,20 +52,17 @@ func (g *Gate) SwitchTo(song *Song) {
 
 // await 等待设备确认起播，期间屏蔽进度。
 func (g *Gate) await() {
-	if g.phase != phaseAwaiting {
-		g.baseline = g.lastCurrent
-	}
 	g.phase = phaseAwaiting
 	g.current, g.total = -1, -1
 	g.revision++
 }
 
-// Progress 返回最近的有效进度，没有时两项均为 -1。查询失败时保留上次的值，直到歌曲或播放实例改变。
+// Progress 返回最近的有效进度，没有时两项均为 -1。保留到歌曲或播放实例改变。
 func (g *Gate) Progress() (current, total int) { return g.current, g.total }
 
 // Confirmed 报告设备是否已确认在播放这首歌。
 func (g *Gate) Confirmed(url string) bool {
-	return g.song != nil && g.song.URL == url && (g.phase == phaseReady || g.phase == phaseProtected)
+	return g.song != nil && g.song.URL == url && g.phase == phaseReady
 }
 
 // PlayToken 返回起播 url 使用的确认标识；当前歌曲不是它时 ok 为 false。
@@ -96,17 +81,13 @@ func (g *Gate) BeginRecast() (url string, token uint64, ok bool) {
 }
 
 // PlaySucceeded 确认起播成功并重新启用自动切歌；token 已失效时返回 false。
-// hardwareProgress 表示进度来自设备，起播后的短时间内仍可能读到上一首的进度。
-func (g *Gate) PlaySucceeded(token uint64, hardwareProgress bool, now time.Time) bool {
+func (g *Gate) PlaySucceeded(token uint64) bool {
 	if token != g.revision || g.song == nil {
 		return false
 	}
 	g.halted = false
 	g.phase = phaseReady
-	if hardwareProgress {
-		g.phase, g.protectUntil = phaseProtected, now.Add(staleProgressWindow)
-	}
-	g.current, g.total, g.lastCurrent = -1, -1, 0
+	g.current, g.total = -1, -1
 	g.advanced = false
 	g.cancelAdvance()
 	g.revision++
@@ -123,14 +104,14 @@ func (g *Gate) PlayFailed(token uint64) {
 // ConfirmResume 起播失败后恢复播放成功，解除等待状态。
 func (g *Gate) ConfirmResume() {
 	if g.phase == phaseFailed {
-		g.PlaySucceeded(g.revision, false, time.Time{})
+		g.PlaySucceeded(g.revision)
 	}
 }
 
 // SeekSucceeded 定位成功后立即更新显示进度。
 func (g *Gate) SeekSucceeded(revision uint64, seconds int) {
 	if revision == g.revision && g.total >= 0 {
-		g.current, g.lastCurrent = seconds, seconds
+		g.current = seconds
 	}
 }
 
@@ -146,24 +127,11 @@ func (g *Gate) Halt() {
 func (g *Gate) Halted() bool { return g.halted }
 
 // Filter 过滤一次采样，不可信时返回 -1。
-func (g *Gate) Filter(revision uint64, current, total int) (int, int) {
-	if g.halted || revision != g.revision || g.song == nil || current < 0 || total < 0 {
+func (g *Gate) Filter(current, total int) (int, int) {
+	if g.halted || g.song == nil || g.phase != phaseReady || current < 0 || total < 0 {
 		return -1, -1
 	}
-	switch g.phase {
-	case phaseAwaiting, phaseFailed:
-		return -1, -1
-	case phaseProtected:
-		// 0 也算回到开头，上一首可能同样停在 0。
-		if current != 0 && current >= g.baseline && time.Now().Before(g.protectUntil) {
-			g.current, g.total = 0, total
-			return 0, total
-		}
-		g.phase = phaseReady
-		// 作废首个可信采样之前发出的其他查询。
-		g.revision++
-	}
-	g.current, g.total, g.lastCurrent = current, total, current
+	g.current, g.total = current, total
 	return current, total
 }
 

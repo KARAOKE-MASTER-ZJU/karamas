@@ -106,7 +106,7 @@ func NewCaster(srv *server.Server, preferred model.Choice, send func(Command) er
 func (c *Caster) Kind() cast.Kind { return cast.Local }
 
 func (c *Caster) Capabilities() cast.Capabilities {
-	return cast.Capabilities{AbsoluteVolume: true, Seek: !c.Live(), HardwareProgress: true}
+	return cast.Capabilities{AbsoluteVolume: true, Seek: !c.Live()}
 }
 
 // next 生成下一条命令，调用时持有 mu。
@@ -295,11 +295,6 @@ func (c *Caster) Seek(ctx context.Context, seconds int) error {
 		return errLiveSeek
 	}
 	return c.run(ctx, Action{Kind: "seek", Seconds: &seconds})
-}
-
-func (c *Caster) Progress(context.Context) (cast.Progress, error) {
-	s, _ := c.Snapshot()
-	return s.Progress, nil
 }
 
 func (c *Caster) Snapshot() (cast.Snapshot, bool) {

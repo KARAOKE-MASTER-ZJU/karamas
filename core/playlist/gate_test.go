@@ -3,7 +3,6 @@ package playlist
 import (
 	"testing"
 	"testing/synctest"
-	"time"
 )
 
 var (
@@ -12,16 +11,16 @@ var (
 	songC = &Song{ID: "C", URL: "video-C"}
 )
 
-func expectSample(t *testing.T, g *Gate, revision uint64, current, total, wantCurrent, wantTotal int) {
+func expectSample(t *testing.T, g *Gate, current, total, wantCurrent, wantTotal int) {
 	t.Helper()
-	if c, d := g.Filter(revision, current, total); c != wantCurrent || d != wantTotal {
+	if c, d := g.Filter(current, total); c != wantCurrent || d != wantTotal {
 		t.Errorf("采样 %d/%d 得到 %d/%d，应为 %d/%d", current, total, c, d, wantCurrent, wantTotal)
 	}
 }
 
-func confirm(t *testing.T, g *Gate, hardware bool) {
+func confirm(t *testing.T, g *Gate) {
 	t.Helper()
-	if !g.PlaySucceeded(g.Revision(), hardware, time.Now()) {
+	if !g.PlaySucceeded(g.Revision()) {
 		t.Fatal("起播确认被拒绝")
 	}
 }
@@ -31,58 +30,9 @@ func playingGate(t *testing.T, current int) *Gate {
 	t.Helper()
 	g := newGate()
 	g.SwitchTo(songA)
-	confirm(t, g, false)
-	expectSample(t, g, g.Revision(), current, 300, current, 300)
+	confirm(t, g)
+	expectSample(t, g, current, 300, current, 300)
 	return g
-}
-
-// 保护期从设备确认起播开始计时，歌单换歌后等多久都不放行旧进度。
-func TestProtectionStartsWhenDevicePlays(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		g := playingGate(t, 298)
-		g.SwitchTo(songB)
-		time.Sleep(10 * time.Second)
-		expectSample(t, g, g.Revision(), 298, 180, -1, -1)
-		confirm(t, g, true)
-		time.Sleep(staleProgressWindow - time.Millisecond)
-		expectSample(t, g, g.Revision(), 298, 180, 0, 180)
-		time.Sleep(time.Millisecond)
-		expectSample(t, g, g.Revision(), 298, 180, 298, 180)
-	})
-}
-
-func TestRewindEndsProtection(t *testing.T) {
-	for _, c := range []struct{ old, new int }{{0, 0}, {1, 0}, {2, 1}, {298, 1}} {
-		g := playingGate(t, c.old)
-		g.SwitchTo(songB)
-		confirm(t, g, true)
-		query := g.Revision()
-		expectSample(t, g, query, c.new, 180, c.new, 180)
-		// 回到开头之前发出的查询可能带着旧进度，更晚才返回。
-		expectSample(t, g, query, 298, 180, -1, -1)
-	}
-}
-
-// 没有换歌前的位置可比较时，等保护期结束；查询失败不能当成回到 0。
-func TestProtectionWithoutBaselineExpires(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		g := newGate()
-		g.SwitchTo(songA)
-		confirm(t, g, true)
-		expectSample(t, g, g.Revision(), -1, -1, -1, -1)
-		expectSample(t, g, g.Revision(), 0, -1, -1, -1)
-		expectSample(t, g, g.Revision(), 100, 300, 0, 300)
-		time.Sleep(staleProgressWindow)
-		expectSample(t, g, g.Revision(), 100, 300, 100, 300)
-	})
-}
-
-// 本地计时的投屏器起播后立即归零，不需要保护期。
-func TestSimulatedProgressIsTrustedAtOnce(t *testing.T) {
-	g := playingGate(t, 0)
-	g.SwitchTo(songB)
-	confirm(t, g, false)
-	expectSample(t, g, g.Revision(), 1, 180, 1, 180)
 }
 
 func TestConsecutiveSwitchesIgnoreOldResults(t *testing.T) {
@@ -90,21 +40,18 @@ func TestConsecutiveSwitchesIgnoreOldResults(t *testing.T) {
 	g.SwitchTo(songB)
 	old := g.Revision()
 	g.SwitchTo(songC)
-	latest := g.Revision()
-	if g.PlaySucceeded(old, true, time.Now()) {
+	if g.PlaySucceeded(old) {
 		t.Error("旧的起播确认了新歌")
 	}
-	expectSample(t, g, old, 0, 180, -1, -1)
-	confirm(t, g, true)
-	expectSample(t, g, latest, 298, 300, -1, -1)
-	expectSample(t, g, g.Revision(), 0, 180, 0, 180)
+	confirm(t, g)
+	expectSample(t, g, 0, 180, 0, 180)
 }
 
 func TestSameSongUpdateKeepsPlayback(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := playingGate(t, 240)
 		g.SwitchTo(songB)
-		confirm(t, g, true)
+		confirm(t, g)
 		if !g.ObserveProgress(180, 180) {
 			t.Fatal("播完时没有切歌")
 		}
@@ -116,15 +63,14 @@ func TestSameSongUpdateKeepsPlayback(t *testing.T) {
 		if g.ObserveProgress(180, 180) {
 			t.Error("只更新标题却重新启用了自动切歌")
 		}
-		time.Sleep(staleProgressWindow)
-		expectSample(t, g, g.Revision(), 240, 300, 240, 300)
+		expectSample(t, g, 240, 300, 240, 300)
 	})
 }
 
 func TestHaltMasksUntilNextPlayback(t *testing.T) {
 	g := playingGate(t, 60)
 	g.Halt()
-	expectSample(t, g, g.Revision(), 61, 300, -1, -1)
+	expectSample(t, g, 61, 300, -1, -1)
 	if current, total := g.Progress(); current != -1 || total != 300 {
 		t.Errorf("停止后显示 %d/%d", current, total)
 	}
@@ -140,7 +86,7 @@ func TestHaltMasksUntilNextPlayback(t *testing.T) {
 	if url, _, ok := g.BeginRecast(); !ok || url != "video-B" || !g.Halted() {
 		t.Error("设备确认之前就解除了停止状态")
 	}
-	confirm(t, g, false)
+	confirm(t, g)
 	if g.Halted() {
 		t.Error("重新起播后仍是停止状态")
 	}
@@ -151,9 +97,9 @@ func TestResumeAfterFailedPlayback(t *testing.T) {
 	g := playingGate(t, 240)
 	g.SwitchTo(songB)
 	g.PlayFailed(g.Revision())
-	expectSample(t, g, g.Revision(), 0, 180, -1, -1)
+	expectSample(t, g, 0, 180, -1, -1)
 	g.ConfirmResume()
-	expectSample(t, g, g.Revision(), 1, 180, 1, 180)
+	expectSample(t, g, 1, 180, 1, 180)
 	revision := g.Revision()
 	if g.ConfirmResume(); g.Revision() != revision {
 		t.Error("正常播放时的恢复被当成了重新起播")
@@ -192,7 +138,7 @@ func TestAutoAdvanceFiresOncePerPlayback(t *testing.T) {
 		t.Error("结束事件重复切歌")
 	}
 	g.SwitchTo(songB)
-	confirm(t, g, false)
+	confirm(t, g)
 	if !g.ObserveProgress(300, 300) {
 		t.Error("起播成功后没有重新启用自动切歌")
 	}

@@ -19,11 +19,10 @@ func (e *Engine) RefreshPlaylist(ctx context.Context) error {
 func (e *Engine) SwitchSong(ctx context.Context, next bool) error {
 	ctx, cancel := e.command(ctx)
 	defer cancel()
-	release, err := e.beginControl(ctx)
-	if err != nil {
+	if err := e.control.Lock(ctx); err != nil {
 		return err
 	}
-	defer release()
+	defer e.control.Unlock()
 	if err := e.playlist.SwitchSong(ctx, next); err != nil {
 		return err
 	}
@@ -35,11 +34,10 @@ func (e *Engine) SwitchSong(ctx context.Context, next bool) error {
 func (e *Engine) Seek(ctx context.Context, seconds int) error {
 	ctx, cancel := e.command(ctx)
 	defer cancel()
-	release, err := e.beginControl(ctx)
-	if err != nil {
+	if err := e.control.Lock(ctx); err != nil {
 		return err
 	}
-	defer release()
+	defer e.control.Unlock()
 	e.gate.Lock()
 	halted, revision := e.gate.Halted(), e.gate.Revision()
 	e.gate.Unlock()
@@ -91,12 +89,12 @@ func (e *Engine) setPlaying(ctx context.Context, target func() bool) (bool, erro
 		return outcome == Played, err
 	}
 	defer e.playback.Unlock()
-	release, err := e.beginControl(ctx)
-	if err != nil {
+	if err := e.control.Lock(ctx); err != nil {
 		return false, err
 	}
-	defer release()
+	defer e.control.Unlock()
 	// 本地状态可能过期，始终向设备发送明确命令。
+	var err error
 	if playing {
 		err = e.caster.Resume(ctx)
 	} else {
@@ -124,11 +122,10 @@ func (e *Engine) StopCasting(ctx context.Context) error {
 		return err
 	}
 	defer e.playback.Unlock()
-	release, err := e.beginControl(ctx)
-	if err != nil {
+	if err := e.control.Lock(ctx); err != nil {
 		return err
 	}
-	defer release()
+	defer e.control.Unlock()
 	if err := e.caster.Stop(ctx); err != nil {
 		return err
 	}
@@ -217,11 +214,10 @@ func (e *Engine) SetAudioDelay(ctx context.Context, milliseconds int) (int, erro
 		return 0, err
 	}
 	defer e.playback.Unlock()
-	release, err := e.beginControl(ctx)
-	if err != nil {
+	if err := e.control.Lock(ctx); err != nil {
 		return 0, err
 	}
-	defer release()
+	defer e.control.Unlock()
 	if err := e.caster.SetAudioDelay(ctx, milliseconds); err != nil {
 		return 0, err
 	}

@@ -34,9 +34,8 @@ type Snapshot struct {
 
 // Capabilities 设备支持的控制能力。
 type Capabilities struct {
-	AbsoluteVolume   bool
-	Seek             bool
-	HardwareProgress bool
+	AbsoluteVolume bool
+	Seek           bool
 }
 
 // Caster 投屏设备的控制接口。可选能力嵌入 Unsupported 取得默认实现。
@@ -54,8 +53,6 @@ type Caster interface {
 	Stop(ctx context.Context) error
 	Seek(ctx context.Context, seconds int) error
 
-	// Progress 查询设备进度；只在 Snapshot 没有快照时使用。
-	Progress(ctx context.Context) (Progress, error)
 	// Refresh 在独立任务中查询设备并校正状态，耗时请求不阻塞进度采样。
 	Refresh(ctx context.Context)
 	// Snapshot 返回本地维护的播放快照。

@@ -12,8 +12,6 @@ import (
 type capabilities struct {
 	AbsoluteVolume bool `json:"absoluteVolume"`
 	Seek           bool `json:"seek"`
-	// HardwareProgress 是否从设备查询真实进度，否则由核心本地计时。
-	HardwareProgress bool `json:"hardwareProgress"`
 }
 
 // playbackState 当前播放状态；未取得有效值的字段为 null。

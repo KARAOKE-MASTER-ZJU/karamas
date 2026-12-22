@@ -165,12 +165,6 @@ func (c *caster) Snapshot() (cast.Snapshot, bool) {
 	return c.active.timeline.Snapshot()
 }
 
-// Progress 设备没有查询接口，进度只来自本地计时和设备回传。
-func (c *caster) Progress(context.Context) (cast.Progress, error) {
-	s, _ := c.Snapshot()
-	return s.Progress, nil
-}
-
 // SetVolume 接口只能按固定步长调节，没有绝对音量。
 func (c *caster) SetVolume(context.Context, int) error { return cast.ErrUnsupported }
 

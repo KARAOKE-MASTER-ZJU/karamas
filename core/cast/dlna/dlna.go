@@ -346,12 +346,6 @@ func (c *caster) Seek(ctx context.Context, seconds int) error {
 	return err
 }
 
-// Progress 返回本地计时进度，设备查询由 Refresh 完成。
-func (c *caster) Progress(context.Context) (cast.Progress, error) {
-	s, _ := c.Snapshot()
-	return s.Progress, nil
-}
-
 func (c *caster) Snapshot() (cast.Snapshot, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

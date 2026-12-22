@@ -258,7 +258,7 @@ func (r *room) confirmPlay() {
 	r.t.Helper()
 	r.Gate.Lock()
 	defer r.Gate.Unlock()
-	confirm(r.t, r.Gate, false)
+	confirm(r.t, r.Gate)
 }
 
 func wait(d time.Duration) {

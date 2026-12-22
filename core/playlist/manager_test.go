@@ -85,7 +85,7 @@ func TestSyncProtectsProgress(t *testing.T) {
 			t.Helper()
 			r.Gate.Lock()
 			defer r.Gate.Unlock()
-			if got, _ := r.Gate.Filter(r.Gate.Revision(), current, 300); got != want {
+			if got, _ := r.Gate.Filter(current, 300); got != want {
 				t.Errorf("进度 %d 得到 %d，应为 %d", current, got, want)
 			}
 		}

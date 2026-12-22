@@ -48,9 +48,8 @@ type Engine struct {
 
 	// playback 保证同一时间只有一个起播、暂停或停止命令。
 	playback lock
-	// control 在控制命令期间持有，采样遇到时跳过；revision 用于丢弃命令之前发出的查询。
-	control  lock
-	revision uint64
+	// control 在控制命令期间持有，采样遇到时跳过。
+	control lock
 
 	activeMu sync.Mutex
 	active   *playTask
@@ -84,7 +83,7 @@ func (e *Engine) start() {
 	go e.playlist.Run(e.ctx, e.remote)
 	// 三项各自计时：设备查询迟迟不返回时，进度显示和自动切歌仍要继续。
 	go e.every(time.Second, e.refreshPlayback)
-	go e.every(time.Second, func(ctx context.Context) { e.sampleProgress(ctx) })
+	go e.every(time.Second, func(context.Context) { e.sampleProgress() })
 	go e.every(time.Second, e.refreshVolume)
 	if e.remote != nil {
 		go e.runRemoteCommands()
@@ -139,15 +138,6 @@ func (e *Engine) bind(ctx context.Context) (context.Context, context.CancelFunc)
 	}
 	stop := context.AfterFunc(e.ctx, func() { cancel(context.Cause(e.ctx)) })
 	return ctx, func() { stop(); cancel(nil) }
-}
-
-// beginControl 开始一次控制命令：执行期间跳过采样，之前发出的查询结果作废。
-func (e *Engine) beginControl(ctx context.Context) (release func(), err error) {
-	if err := e.control.Lock(ctx); err != nil {
-		return nil, err
-	}
-	e.revision++
-	return e.control.Unlock, nil
 }
 
 func (e *Engine) halted() bool {

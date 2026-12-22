@@ -68,7 +68,6 @@ export interface PlaybackState {
   capabilities: {
     absoluteVolume: boolean;
     seek: boolean;
-    hardwareProgress: boolean;
   };
 }
 export interface LogSnapshot {

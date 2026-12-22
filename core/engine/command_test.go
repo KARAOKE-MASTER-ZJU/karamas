@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"karamas/core/model"
 	"karamas/core/playlist"
@@ -43,7 +42,7 @@ func TestCommandsOutliveCallingPage(t *testing.T) {
 	e := newTestEngine(t, pageCaster{newFake(true)}, room.URL)
 	e.withGate(func(g *playlist.Gate) {
 		g.SwitchTo(song("A"))
-		g.PlaySucceeded(g.Revision(), false, time.Now())
+		g.PlaySucceeded(g.Revision())
 	})
 	page, closePage := context.WithCancel(t.Context())
 	closePage()

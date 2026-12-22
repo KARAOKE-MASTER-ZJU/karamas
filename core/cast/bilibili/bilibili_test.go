@@ -204,8 +204,8 @@ func TestPlayingDoesNotWaitForTheBroadcast(t *testing.T) {
 					if err := take(t, "播放结果", result); err == nil || !strings.Contains(err.Error(), "业务错误=-101") {
 						t.Errorf("err = %v", err)
 					}
-					if progress, err := tv.Progress(t.Context()); progress != (cast.Progress{}) || err != nil {
-						t.Errorf("播放失败后仍有进度：%+v，err = %v", progress, err)
+					if s, ok := tv.Snapshot(); ok {
+						t.Errorf("播放失败后仍有进度：%+v", s)
 					}
 					go tv.Stop(t.Context())
 					if c := take(t, "停止命令", tv.commands); c.id() != "" || c.form.Has("aid") {
