@@ -71,5 +71,11 @@ func (o *playbackOutput) attach(ctx context.Context) error {
 	return nil
 }
 
-// actual 返回画面当前的实际位置，切换失败后据此恢复界面。切换失败时画面总会回到应用内。
-func (o *playbackOutput) actual(context.Context) outputTarget { return embedded }
+// actual 返回画面当前的实际位置，切换失败后据此恢复界面。移到外接屏失败时画面已回到应用内；
+// 目标屏幕已断开这类失败发生在移动之前，画面仍在原来的位置。
+func (o *playbackOutput) actual(context.Context) outputTarget {
+	if o.controller.Load() == nil {
+		return embedded
+	}
+	return o.current().Target
+}
