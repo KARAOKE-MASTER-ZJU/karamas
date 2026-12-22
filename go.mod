@@ -10,6 +10,7 @@ ignore (
 )
 
 require (
+	github.com/coder/websocket v1.8.17
 	github.com/ebitengine/purego v0.11.1
 	github.com/egoist/mygo v1.0.0-beta.14
 	golang.org/x/mod v0.41.0

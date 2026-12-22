@@ -255,7 +255,7 @@ func (e *Engine) sampleProgress(ctx context.Context) (int, int) {
 	if e.shouldAdvance(live, snapshot, hasSnapshot, current, total) {
 		logger.Infof("歌曲即将结束，启动一次自动切歌任务")
 		e.caster.FreezeProgress()
-		if next := e.playlist.AdvanceLocked(); next != nil {
+		if next := e.playlist.AdvanceLocked(e.ctx); next != nil {
 			go e.play(next.URL)
 		}
 	}
