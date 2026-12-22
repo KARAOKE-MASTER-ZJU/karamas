@@ -25,12 +25,15 @@ func NewDLNA() *DLNA {
 	return &DLNA{deviceOnly: true, preferred: defaultChoice}
 }
 
-// OnChange 登记可用格式变化时的通知，供遥控立即上报。
+// OnChange 登记可用格式或播放状态变化时的通知，供遥控立即上报。
 func (d *DLNA) OnChange(f func()) {
 	d.mu.Lock()
 	d.onChange = f
 	d.mu.Unlock()
 }
+
+// Notify 发出一次通知，供投屏器在播放状态变化时使用。
+func (d *DLNA) Notify() { d.set(func() {}) }
 
 func (d *DLNA) set(apply func()) {
 	d.mu.Lock()
