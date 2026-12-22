@@ -22,18 +22,14 @@ defaults:
     shell: bash
 
 env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
-  RUST_VERSION: "1.98.1"
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
-# 不使用任何缓存（Rust、pnpm、Gradle）：缓存按 tag 隔离，下一个版本读不到，
-# 存下的内容只会把 main 上 CI 的缓存挤出 10 GB 的仓库上限。
+# 不使用任何缓存（Go、pnpm、Gradle），原因见 ci.yml。
 
 jobs:
-  # 缺少当前版本的更新日志时，在开始构建前失败。
-  changelog:
-    name: 检查更新日志
+  # 版本号不一致或缺少当前版本的更新日志时，在开始构建前失败。
+  prepare:
+    name: 检查版本和更新日志
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -42,6 +38,14 @@ jobs:
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
+
+      - name: 校验发布版本
+        run: |
+          version=$(jq -r .version app/package.json)
+          if [[ "$RELEASE_TAG" != "v$version" ]]; then
+            echo "::error::tag $RELEASE_TAG 与 app/package.json 的版本 $version 不一致"
+            exit 1
+          fi
 
       - name: 读取当前版本的更新日志
         run: |
@@ -69,91 +73,45 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  test:
-    name: Rust 单元测试（${{ matrix.os }}）
-    needs: changelog
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, windows-2025, macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    steps:
-      - name: 检出版本 tag
-        uses: actions/checkout@v7
-        with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
-          persist-credentials: false
-
-      - name: 安装 Linux 系统依赖
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
-            build-essential libwebkit2gtk-4.1-dev libxdo-dev \
-            libssl-dev libayatana-appindicator3-dev librsvg2-dev
-
-      - name: 配置 Windows bindgen
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $llvm = 'C:\Program Files\LLVM\bin'
-          if (!(Test-Path "$llvm\libclang.dll")) {
-            throw '未找到 runner 预装的 libclang.dll'
-          }
-          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
-
-      - name: 安装 Rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_VERSION }}
-
-      - name: 运行 Rust 单元测试
-        run: cargo test --workspace --lib --locked
+  checks:
+    name: 检查
+    needs: prepare
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: refs/tags/${{ inputs.tag || github.ref_name }}
 
   desktop:
     name: 桌面发布包（${{ matrix.name }}）
-    needs: changelog
-    permissions:
-      contents: write
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: windows-x86
-            os: windows-2025
-            target: i686-pc-windows-msvc
-            bundles: nsis
-          - name: windows-x64
-            os: windows-2025
-            target: x86_64-pc-windows-msvc
-            bundles: nsis
-          - name: windows-arm64
-            os: windows-2025
-            target: aarch64-pc-windows-msvc
-            bundles: nsis
-          - name: macos-x64
+          # 签名、公证和制作 DMG 需要 macOS，Windows 和 Linux 包在 Linux 上交叉构建。
+          - name: macos
             os: macos-15
-            target: x86_64-apple-darwin
-            bundles: app,dmg
-          - name: macos-arm64
-            os: macos-15
-            target: aarch64-apple-darwin
-            bundles: app,dmg
-          # 发布包使用较旧的 glibc 基线，两个架构均在原生 runner 上构建。
-          - name: linux-x64
-            os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            bundles: deb
-          - name: linux-arm64
-            os: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
-            bundles: deb
+            platforms: darwin/arm64,darwin/amd64
+          - name: windows
+            os: ubuntu-24.04
+            platforms: windows/amd64,windows/arm64
+          - name: linux
+            os: ubuntu-24.04
+            platforms: linux/amd64,linux/arm64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 60
+    env:
+      KARAMAS_UPDATE_PUBLIC_KEY: ${{ vars.KARAMAS_UPDATE_PUBLIC_KEY || secrets.KARAMAS_UPDATE_PUBLIC_KEY }}
     steps:
+      - name: 检查更新签名配置
+        env:
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$KARAMAS_UPDATE_PUBLIC_KEY" || -z "$MYGO_UPDATER_PRIVATE_KEY" ]]; then
+            echo "::error::请配置 KARAMAS_UPDATE_PUBLIC_KEY 和 MYGO_UPDATER_PRIVATE_KEY"
+            exit 1
+          fi
+
       - name: 检出版本 tag
-        id: checkout
         uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
@@ -168,150 +126,101 @@ jobs:
       - name: 安装 pnpm
         uses: pnpm/action-setup@v6
 
+      - name: 安装 Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
       - name: 安装前端依赖
         run: pnpm install --frozen-lockfile
 
-      - name: 检查前端代码和格式
-        run: |
-          pnpm lint
-          pnpm format:check
-          pnpm check
-
-      - name: 安装 Linux 打包依赖
-        if: runner.os == 'Linux'
+      - name: 安装 NSIS
+        if: matrix.name == 'windows'
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
-            build-essential libwebkit2gtk-4.1-dev libxdo-dev \
-            libssl-dev libayatana-appindicator3-dev librsvg2-dev
-
-      - name: 配置 Windows bindgen
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $llvm = 'C:\Program Files\LLVM\bin'
-          if (!(Test-Path "$llvm\libclang.dll")) {
-            throw '未找到 runner 预装的 libclang.dll'
-          }
-          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
-
-      - name: 安装 Rust 和编译目标
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_VERSION }}
-          targets: ${{ matrix.target }}
-
-      - name: 校验发布版本
-        id: version
-        run: |
-          node <<'JS'
-          const fs = require('node:fs');
-          const { execFileSync } = require('node:child_process');
-          const version = JSON.parse(fs.readFileSync('app/package.json', 'utf8')).version;
-          const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1', '--locked'], { encoding: 'utf8' }));
-          const app = metadata.packages.find(pkg => pkg.name === 'karamas');
-          const core = metadata.packages.find(pkg => pkg.name === 'karamas_core');
-          if (process.env.RELEASE_TAG !== `v${version}` || app.version !== version || core.version !== version) {
-            throw new Error('tag、app/package.json、应用和核心库 Cargo.toml 的版本必须一致');
-          }
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
-          JS
+          sudo apt-get install --no-install-recommends -y nsis
 
       # 配置证书时执行 Developer ID 签名和公证；未配置时使用 ad-hoc 签名。
       - name: 配置 macOS 签名
-        if: runner.os == 'macOS'
-        uses: actions/github-script@v9
+        if: matrix.name == 'macos'
         env:
-          MAC_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          MAC_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          MAC_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          MAC_APPLE_ID: ${{ secrets.APPLE_ID }}
-          MAC_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          MAC_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        with:
-          script: |
-            const variables = {
-              APPLE_CERTIFICATE: process.env.MAC_CERTIFICATE,
-              APPLE_CERTIFICATE_PASSWORD: process.env.MAC_CERTIFICATE_PASSWORD,
-              APPLE_SIGNING_IDENTITY: process.env.MAC_SIGNING_IDENTITY,
-              APPLE_ID: process.env.MAC_APPLE_ID,
-              APPLE_PASSWORD: process.env.MAC_APPLE_PASSWORD,
-              APPLE_TEAM_ID: process.env.MAC_TEAM_ID,
-            };
-            if (Object.values(variables).every(value => !value)) {
-              core.exportVariable('APPLE_SIGNING_IDENTITY', '-');
-              core.notice('未配置 Apple 证书，产物使用 ad-hoc 签名。');
-            } else {
-              const missing = Object.keys(variables).filter(key => !variables[key]);
-              if (missing.length) throw new Error(`macOS 签名配置不完整：${missing.join(', ')}`);
-              for (const [key, value] of Object.entries(variables)) core.exportVariable(key, value);
-            }
-
-      - name: 准备桌面更新配置
-        env:
-          UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY || secrets.TAURI_UPDATER_PUBLIC_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          node <<'JS'
-          const fs = require('node:fs');
-          const path = require('node:path');
-          if (!process.env.UPDATER_PUBLIC_KEY || !process.env.TAURI_SIGNING_PRIVATE_KEY) {
-            throw new Error('请配置 TAURI_UPDATER_PUBLIC_KEY 和 TAURI_SIGNING_PRIVATE_KEY');
-          }
-          fs.writeFileSync(path.join(process.env.RUNNER_TEMP, 'updater-config.json'), JSON.stringify({
-            bundle: { createUpdaterArtifacts: true },
-            plugins: { updater: { pubkey: process.env.UPDATER_PUBLIC_KEY.trim() } },
-          }));
-          JS
+          missing=()
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            [[ -n "${!name}" ]] || missing+=("$name")
+          done
+          if (( ${#missing[@]} == 6 )); then
+            echo "::notice::未配置 Apple 证书，产物使用 ad-hoc 签名。"
+            exit 0
+          elif (( ${#missing[@]} > 0 )); then
+            echo "::error::macOS 签名配置不完整：${missing[*]}"
+            exit 1
+          fi
 
-      - name: 构建并上传桌面发布包
-        uses: tauri-apps/tauri-action@v1
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          certificate="$RUNNER_TEMP/certificate.p12"
+          password=$(openssl rand -base64 24)
+          trap 'rm -f "$certificate"' EXIT
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$certificate"
+          security import "$certificate" -k "$keychain" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          # 允许 codesign 直接使用私钥，否则会弹窗等待确认。
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain
+          xcrun notarytool store-credentials notary --keychain "$keychain" \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_PASSWORD"
+          {
+            echo "KARAMAS_MACOS_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY"
+            echo "KARAMAS_NOTARY_KEYCHAIN=$keychain"
+          } >> "$GITHUB_ENV"
+
+      - name: 构建桌面发布包
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_BUNDLER_DMG_IGNORE_CI: "false"
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          # 读取已发布的版本，生成增量更新。
+          GH_TOKEN: ${{ github.token }}
+        run: pnpm mygo build -platform "${{ matrix.platforms }}"
+
+      - name: 上传桌面产物
+        uses: actions/upload-artifact@v7
         with:
-          projectPath: app
-          tauriScript: pnpm tauri
-          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config "${{ runner.temp }}/updater-config.json" --ci -- --locked
-          tagName: ${{ env.RELEASE_TAG }}
-          releaseName: ${{ env.RELEASE_TAG }}
-          releaseCommitish: ${{ steps.checkout.outputs.commit }}
-          releaseDraft: true
-          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
-          generateReleaseNotes: false
-          releaseAssetNamePattern: karamas_[version]_[platform]_[arch][setup][ext]
-          uploadWorkflowArtifacts: true
-          workflowArtifactNamePattern: release-${{ matrix.name }}-[bundle]
-          retryAttempts: 3
-          # 所有产物齐全后统一生成清单，避免矩阵任务并发覆盖。
-          uploadUpdaterJson: false
-          uploadUpdaterSignatures: true
+          name: release-${{ matrix.name }}
+          path: |
+            app/build/*/*.dmg
+            app/build/*/*-setup-*.exe
+            app/build/*/*.deb
+            app/build/*/*.tar.gz
+            app/build/*/*.delta
+            app/build/*/update-*.json
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
 
   android:
     name: Android 发布包（${{ matrix.abi }}）
-    needs: changelog
-    permissions:
-      contents: write
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
         include:
           - abi: arm64-v8a
-            target: aarch64
-            rust-target: aarch64-linux-android
+            arch: arm64
           - abi: armeabi-v7a
-            target: armv7
-            rust-target: armv7-linux-androideabi
-          - abi: x86
-            target: i686
-            rust-target: i686-linux-android
+            arch: arm
           - abi: x86_64
-            target: x86_64
-            rust-target: x86_64-linux-android
+            arch: amd64
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
     env:
       NDK_VERSION: "30.0.16248370"
       BUILD_TOOLS_VERSION: "36.0.0"
@@ -331,7 +240,6 @@ jobs:
           done
 
       - name: 检出版本 tag
-        id: checkout
         uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
@@ -346,14 +254,14 @@ jobs:
       - name: 安装 pnpm
         uses: pnpm/action-setup@v6
 
+      - name: 安装 Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
       - name: 安装前端依赖
         run: pnpm install --frozen-lockfile
-
-      - name: 检查前端代码和格式
-        run: |
-          pnpm lint
-          pnpm format:check
-          pnpm check
 
       - name: 安装 JDK
         uses: actions/setup-java@v6
@@ -394,95 +302,43 @@ jobs:
       - name: 安装 Android SDK 和 NDK
         uses: android-actions/setup-android@v4
         with:
-          packages: platforms;android-37.0 build-tools;${{ env.BUILD_TOOLS_VERSION }} ndk;${{ env.NDK_VERSION }}
+          packages: platforms;android-36 build-tools;${{ env.BUILD_TOOLS_VERSION }} ndk;${{ env.NDK_VERSION }}
           log-accepted-android-sdk-licenses: false
 
-      - name: 安装 bindgen 依赖并固定 NDK
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libclang-dev
-          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
-
-      - name: 安装 Rust 和编译目标
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_VERSION }}
-          targets: ${{ matrix.rust-target }}
-
-      - name: 校验发布版本
-        id: version
-        run: |
-          node <<'JS'
-          const fs = require('node:fs');
-          const { execFileSync } = require('node:child_process');
-          const version = JSON.parse(fs.readFileSync('app/package.json', 'utf8')).version;
-          const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1', '--locked'], { encoding: 'utf8' }));
-          const app = metadata.packages.find(pkg => pkg.name === 'karamas');
-          const core = metadata.packages.find(pkg => pkg.name === 'karamas_core');
-          if (process.env.RELEASE_TAG !== `v${version}` || app.version !== version || core.version !== version) {
-            throw new Error('tag、app/package.json、应用和核心库 Cargo.toml 的版本必须一致');
-          }
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
-          JS
-
-      - name: 构建 release APK
+      - name: 构建并签名 APK
         env:
-          ANDROID_TARGET: ${{ matrix.target }}
-          ORG_GRADLE_PROJECT_karamasCompressNativeLibs: "true"
-        run: pnpm android build --target "$ANDROID_TARGET" --apk --ci -- --locked
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KARAMAS_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MYGO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MYGO_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export KARAMAS_ANDROID_KEYSTORE="$RUNNER_TEMP/karamas-release.jks"
+          trap 'rm -f "$KARAMAS_ANDROID_KEYSTORE"' EXIT
+          (umask 077; printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KARAMAS_ANDROID_KEYSTORE")
+          pnpm mygo build -platform "android/${{ matrix.arch }}"
+          version="${RELEASE_TAG#v}"
+          mkdir release
+          mv "app/build/android/karamas-$version.apk" "release/karamas-$version-android-${{ matrix.abi }}.apk"
 
-      - name: 校验 APK 架构
+      - name: 校验 APK 架构和签名
         env:
           EXPECTED_ABI: ${{ matrix.abi }}
         run: |
-          python3 <<'PY'
-          import os
-          import zipfile
-
-          apk = "app/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
-          with zipfile.ZipFile(apk) as archive:
-              libraries = [name for name in archive.namelist() if name.startswith("lib/") and name.endswith(".so")]
-              abis = {name.split("/")[1] for name in libraries}
-              expected = os.environ["EXPECTED_ABI"]
-              if abis != {expected} or f"lib/{expected}/libkaramas_lib.so" not in libraries:
-                  raise SystemExit(f"APK 原生库架构不符合预期：{abis}")
-          PY
-
-      - name: 签名并验证 APK
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          RELEASE_VERSION: ${{ steps.version.outputs.version }}
-          ANDROID_ABI: ${{ matrix.abi }}
-        run: |
-          keystore="$RUNNER_TEMP/karamas-release.jks"
-          trap 'rm -f "$keystore"' EXIT
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
-          chmod 600 "$keystore"
+          apk=$(echo release/*.apk)
+          abis=$(unzip -Z1 "$apk" 'lib/*/libmygoapp.so' | cut -d/ -f2)
+          if [[ "$abis" != "$EXPECTED_ABI" ]]; then
+            echo "::error::APK 原生库架构不符合预期：$abis"
+            exit 1
+          fi
           tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION"
-          apk="app/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
-          mkdir -p release
-          signed="release/karamas_${RELEASE_VERSION}_android-${ANDROID_ABI}.apk"
-          "$tools/zipalign" -P 16 -f 4 "$apk" "$RUNNER_TEMP/aligned.apk"
-          "$tools/apksigner" sign \
-            --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
-            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
-            --out "$signed" "$RUNNER_TEMP/aligned.apk"
-          "$tools/apksigner" verify --verbose "$signed"
-          "$tools/zipalign" -c -P 16 4 "$signed"
-          mkdir -p update-metadata
-          node app/scripts/update-manifests.mjs android "$signed" "$ANDROID_ABI" \
-            app/src-tauri/gen/android/app/tauri.properties "update-metadata/android-${ANDROID_ABI}.json"
-
-      - name: 上传 Android 更新信息
-        uses: actions/upload-artifact@v7
-        with:
-          name: update-android-${{ matrix.abi }}
-          path: update-metadata/*.json
-          if-no-files-found: error
-          retention-days: 14
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          certificate=$("$tools/apksigner" verify --print-certs "$apk")
+          echo "$certificate"
+          if grep -q 'CN=Android Debug' <<< "$certificate"; then
+            echo "::error::APK 使用了调试密钥签名"
+            exit 1
+          fi
 
       - name: 上传 Android 产物
         uses: actions/upload-artifact@v7
@@ -493,23 +349,11 @@ jobs:
           retention-days: 14
           compression-level: 0
 
-      - name: 上传 APK 到 Release 草稿
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          target_commitish: ${{ steps.checkout.outputs.commit }}
-          name: ${{ env.RELEASE_TAG }}
-          draft: true
-          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
-          generate_release_notes: false
-          files: release/*.apk
-          fail_on_unmatched_files: true
-
   publish:
     name: 发布 Release
-    needs: [test, desktop, android]
+    needs: [checks, desktop, android]
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -525,37 +369,37 @@ jobs:
           node-version: "24"
           package-manager-cache: false
 
-      - name: 下载更新日志
+      - name: 下载更新日志和各平台产物
         uses: actions/download-artifact@v8
         with:
-          name: release-notes
-          path: ${{ runner.temp }}
+          pattern: release-*
+          path: ${{ runner.temp }}/artifacts
 
-      - name: 汇总 Android 更新信息
-        uses: actions/download-artifact@v8
-        with:
-          pattern: update-android-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/updater
-
-      - name: 生成并上传更新清单
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
+      - name: 核对产物并生成 Android 更新清单
         run: |
-          gh release download "$RELEASE_TAG" --pattern '*.sig' --dir "$RUNNER_TEMP/updater"
-          release_id=$(gh release view "$RELEASE_TAG" --json databaseId --jq '.databaseId')
-          gh api "repos/$GH_REPO/releases/$release_id" > "$RUNNER_TEMP/release.json"
-          node app/scripts/update-manifests.mjs release "$RUNNER_TEMP/updater" \
-            "$RUNNER_TEMP/release.json" "$RUNNER_TEMP/release-notes.md" "${RELEASE_TAG#v}" "$GH_REPO"
-          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/updater/latest.json" \
-            "$RUNNER_TEMP/updater/android-update.json" --clobber
+          mkdir release
+          mv "$RUNNER_TEMP/artifacts/release-notes/release-notes.md" "$RUNNER_TEMP"
+          find "$RUNNER_TEMP/artifacts" -type f -exec mv -t release {} +
+          node app/scripts/update-manifests.mjs release "$RUNNER_TEMP/release-notes.md" \
+            "${RELEASE_TAG#v}" "$GITHUB_REPOSITORY"
 
-      - name: 发布已上传全部产物的草稿
+      # 全部产物上传到草稿后再发布，应用不会读到缺少文件的版本。
+      - name: 上传产物并发布
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit "$RELEASE_TAG" --notes-file "$RUNNER_TEMP/release-notes.md" --draft=false
+          PRERELEASE: ${{ contains(env.RELEASE_TAG, '-') }}
+        run: |
+          draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2> /dev/null || true)
+          if [[ -z "$draft" ]]; then
+            gh release create "$RELEASE_TAG" --draft --verify-tag --title "$RELEASE_TAG" --notes ""
+          elif [[ "$draft" != true ]]; then
+            echo "::error::$RELEASE_TAG 已经发布，不能覆盖其中的文件"
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" release/* --clobber
+          gh release edit "$RELEASE_TAG" --notes-file "$RUNNER_TEMP/release-notes.md" \
+            --prerelease="$PRERELEASE" --draft=false
 
   cnb:
     name: 同步 CNB 下载镜像

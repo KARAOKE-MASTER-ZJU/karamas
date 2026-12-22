@@ -34,16 +34,15 @@ gh("release", "download", tag, "--dir", dir.path);
 const { body: notes } = JSON.parse(
   gh("release", "view", tag, "--json", "body"),
 );
-for (const name of ["latest.json", "android-update.json"]) {
-  const path = join(dir.path, name);
-  const manifest = JSON.parse(fs.readFileSync(path, "utf8"));
-  for (const platform of Object.values(manifest.platforms)) {
-    if (!platform.url.startsWith(github))
-      throw new Error(`${name} 下载地址与当前版本不符`);
-    platform.url = mirror + platform.url.slice(github.length);
-  }
-  fs.writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
+// 桌面端按文件名从清单所在的源下载更新包，只有 Android 清单需要改写下载地址。
+const manifestPath = join(dir.path, "android-update.json");
+const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+for (const platform of Object.values(manifest.platforms)) {
+  if (!platform.url.startsWith(github))
+    throw new Error("android-update.json 下载地址与当前版本不符");
+  platform.url = mirror + platform.url.slice(github.length);
 }
+fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
 const prerelease = tag.includes("-");
 const draft = {
