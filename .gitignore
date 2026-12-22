@@ -53,3 +53,7 @@ app/src-tauri/gen/apple/Pods/
 
 # 本地投屏登录凭据
 bili_session.json
+
+# MyGO 生成的接口和构建产物
+app/.mygo/
+app/build/

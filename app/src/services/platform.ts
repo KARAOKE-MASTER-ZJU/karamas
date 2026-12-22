@@ -1,18 +1,4 @@
-import {
-  Channel as TauriChannel,
-  invoke as tauriInvoke,
-  isTauri as tauriIsTauri,
-} from "@tauri-apps/api/core";
-import {
-  emit as tauriEmit,
-  listen as tauriListen,
-  type UnlistenFn,
-} from "@tauri-apps/api/event";
-import {
-  getVersion as tauriVersion,
-  onBackButtonPress as tauriBack,
-} from "@tauri-apps/api/app";
-import { openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
+import { call, Channel as MyGoChannel, isMyGo, on } from "mygo-runtime";
 
 declare global {
   interface Window {
@@ -20,14 +6,11 @@ declare global {
   }
 }
 
+type Args = Record<string, unknown>;
 type ControllerCall = { token: string; id: string } & (
-  | { type: "invoke"; command: string; args?: Record<string, unknown> }
+  | { type: "invoke"; command: string; args?: Args }
   | { type: "listen"; event: string; callback: string }
   | { type: "unlisten"; subscription: string }
-  | { type: "emit"; event: string; payload: unknown }
-  | { type: "back"; callback: string }
-  | { type: "version" }
-  | { type: "openUrl"; url: string }
 );
 type Request = ControllerCall extends infer T
   ? T extends ControllerCall
@@ -37,13 +20,60 @@ type Request = ControllerCall extends infer T
 type Reply =
   | { id: string; value?: unknown; error?: unknown }
   | { callback: string; value: unknown };
+
+// 运行时返回的 Channel 不能用 instanceof 识别，创建时登记。
+const nativeChannels = new WeakSet<object>();
+
+function nativeChannel<T>(onmessage: (value: T) => void): MyGoChannel<T> {
+  const channel = new MyGoChannel<T>(onmessage);
+  nativeChannels.add(channel);
+  return channel;
+}
+
+function isNativeChannel(value: unknown): boolean {
+  return (
+    typeof value === "object" && value !== null && nativeChannels.has(value)
+  );
+}
+
+// 命令 start_casting 对应 Go 的 App.StartCasting。参数合成一个对象，Channel 单独排在后面。
+function native<T>(command: string, args: Args = {}): Promise<T> {
+  const method = command.replace(/(?:^|_)([a-z])/g, (_, letter: string) =>
+    letter.toUpperCase(),
+  );
+  const entries = Object.entries(args);
+  const channels = entries
+    .map(([, value]) => value)
+    .filter((value) => isNativeChannel(value));
+  const values = Object.fromEntries(
+    entries.filter(([, value]) => !isNativeChannel(value)),
+  );
+  return call<T>(`App.${method}`, values, ...channels).catch(
+    (error: unknown) => {
+      throw decodeError(error);
+    },
+  );
+}
+
+// Go 错误只能带一段文本，外壳把 { code, message } 编码在里面。
+function decodeError(error: unknown): unknown {
+  if (!(error instanceof Error)) return error;
+  try {
+    const decoded: unknown = JSON.parse(error.message);
+    if (decoded && typeof decoded === "object" && "code" in decoded)
+      return decoded;
+  } catch {
+    // 不是外壳返回的错误，保留原文。
+  }
+  return error;
+}
+
+// Android 控制文档没有注入 MyGO 运行时，通过仍存活的播放文档调用外壳命令。
 const pending = new Map<
   string,
   { resolve: (value: unknown) => void; reject: (error: unknown) => void }
 >();
 const callbacks = new Map<string, (value: unknown) => void>();
-const subscriptions = new Map<string, () => void | Promise<void>>();
-const channels = new Map<string, TauriChannel<unknown>>();
 
 function request<T>(message: Request): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -71,109 +101,94 @@ window.addEventListener("android-controller-message", (event) => {
   else task.resolve(reply.value);
 });
 
-function send(token: string, message: Reply) {
-  return tauriInvoke("send_android_controller_message", { token, message });
+// 以下在播放文档中代控制文档执行命令；它的 Channel 和监听器随控制文档退出统一释放。
+const subscriptions = new Map<string, () => void>();
+const relays = new Set<MyGoChannel>();
+
+function reply(token: string, message: Reply) {
+  return native("send_android_controller_message", { token, message });
 }
 
-// Android 控制文档没有 Tauri 注入，通过仍存活的 RustWebView 接入原有原生命令。
-// Channel 和监听器在原播放文档中注册，控制文档退出时统一释放。
-function nativeArgs(value: unknown, token: string): unknown {
-  if (value && typeof value === "object" && "androidChannel" in value) {
-    const id = String(value.androidChannel);
-    let channel = channels.get(id);
-    if (!channel) {
-      channel = new TauriChannel((payload) => {
-        void send(token, { callback: id, value: payload });
+function relayArgs(args: Args = {}, token: string): Args {
+  return Object.fromEntries(
+    Object.entries(args).map(([key, value]) => {
+      if (!value || typeof value !== "object" || !("androidChannel" in value))
+        return [key, value];
+      const callback = String(value.androidChannel);
+      const channel = nativeChannel((payload) => {
+        void reply(token, { callback, value: payload });
       });
-      channels.set(id, channel);
-    }
-    return channel;
-  }
-  if (Array.isArray(value)) return value.map((item) => nativeArgs(item, token));
-  if (value && typeof value === "object")
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [
-        key,
-        nativeArgs(item, token),
-      ]),
-    );
-  return value;
-}
-
-window.addEventListener("android-controller-call", (event) => {
-  const call = (event as CustomEvent<ControllerCall>).detail;
-  const work = async () => {
-    switch (call.type) {
-      case "invoke":
-        return tauriInvoke(
-          call.command,
-          nativeArgs(call.args, call.token) as Record<string, unknown>,
-        );
-      case "version":
-        return tauriVersion();
-      case "openUrl":
-        return tauriOpenUrl(call.url);
-      case "emit":
-        return tauriEmit(call.event, call.payload);
-      case "listen": {
-        const dispose = await tauriListen(call.event, (payload) => {
-          void send(call.token, { callback: call.callback, value: payload });
-        });
-        subscriptions.set(call.id, dispose);
-        return call.id;
-      }
-      case "back": {
-        const listener = await tauriBack((payload) => {
-          void send(call.token, { callback: call.callback, value: payload });
-        });
-        subscriptions.set(call.id, () => listener.unregister());
-        return call.id;
-      }
-      case "unlisten": {
-        await subscriptions.get(call.subscription)?.();
-        subscriptions.delete(call.subscription);
-        return;
-      }
-    }
-  };
-  void work().then(
-    (value) => send(call.token, { id: call.id, value }),
-    (error: unknown) => send(call.token, { id: call.id, error }),
+      relays.add(channel);
+      return [key, channel];
+    }),
   );
-});
-window.addEventListener("android-controller-reset", () => {
-  for (const dispose of subscriptions.values()) void dispose();
-  subscriptions.clear();
-  for (const channel of channels.values()) channel.onmessage = () => {};
-  channels.clear();
-});
-
-export function isTauri() {
-  return Boolean(window.KaramasController) || tauriIsTauri();
 }
-export function invoke<T>(
-  command: string,
-  args?: Record<string, unknown>,
-): Promise<T> {
+
+async function relay(message: ControllerCall): Promise<unknown> {
+  switch (message.type) {
+    case "invoke":
+      return native(message.command, relayArgs(message.args, message.token));
+    case "listen":
+      subscriptions.set(
+        message.id,
+        on(message.event, (payload) => {
+          void reply(message.token, {
+            callback: message.callback,
+            value: { payload },
+          });
+        }),
+      );
+      return message.id;
+    case "unlisten":
+      subscriptions.get(message.subscription)?.();
+      subscriptions.delete(message.subscription);
+  }
+}
+
+if (isMyGo()) {
+  on<ControllerCall>("android-controller-call", (message) => {
+    void relay(message).then(
+      (value) => reply(message.token, { id: message.id, value }),
+      (error: unknown) => reply(message.token, { id: message.id, error }),
+    );
+  });
+  on("android-controller-reset", () => {
+    for (const dispose of subscriptions.values()) dispose();
+    subscriptions.clear();
+    for (const channel of relays) channel.onmessage = () => {};
+    relays.clear();
+  });
+}
+
+/** 是否运行在应用内。名称与 main 分支保持一致，方便同步前端。 */
+export function isTauri() {
+  return Boolean(window.KaramasController) || isMyGo();
+}
+
+export function invoke<T>(command: string, args?: Args): Promise<T> {
+  const values = Object.fromEntries(
+    Object.entries(args ?? {}).map(([key, value]) => [
+      key,
+      value instanceof Channel ? value.native : value,
+    ]),
+  );
   return window.KaramasController
-    ? request({ type: "invoke", command, args })
-    : tauriInvoke(command, args);
+    ? request({ type: "invoke", command, args: values })
+    : native(command, values);
 }
 
 export class Channel<T> {
-  private native: TauriChannel<T> | undefined;
+  readonly native: MyGoChannel<T> | { androidChannel: string };
   private callback = crypto.randomUUID();
   private handler: (value: T) => void = () => {};
   constructor() {
-    if (window.KaramasController)
+    if (window.KaramasController) {
       callbacks.set(this.callback, (value) => this.handler(value as T));
-    else this.native = new TauriChannel((value) => this.handler(value));
+      this.native = { androidChannel: this.callback };
+    } else this.native = nativeChannel<T>((value) => this.handler(value));
   }
   set onmessage(handler: (value: T) => void) {
     this.handler = handler;
-  }
-  toJSON() {
-    return this.native?.toJSON() ?? { androidChannel: this.callback };
   }
   dispose() {
     this.handler = () => {};
@@ -184,8 +199,9 @@ export class Channel<T> {
 export async function listen<T>(
   event: string,
   callback: (event: { payload: T }) => void,
-): Promise<UnlistenFn> {
-  if (!window.KaramasController) return tauriListen<T>(event, callback);
+): Promise<() => void> {
+  if (!window.KaramasController)
+    return on<T>(event, (payload) => callback({ payload }));
   const id = crypto.randomUUID();
   callbacks.set(id, (value) => callback(value as { payload: T }));
   const subscription = await request<string>({
@@ -198,33 +214,26 @@ export async function listen<T>(
     void request({ type: "unlisten", subscription });
   };
 }
-export function emit(event: string, payload?: unknown): Promise<void> {
-  return window.KaramasController
-    ? request({ type: "emit", event, payload })
-    : tauriEmit(event, payload);
+
+export function emit(event: string, payload: unknown = null): Promise<void> {
+  return invoke("emit", { event, payload });
 }
+
 export async function onBackButtonPress(callback: () => void) {
-  if (!window.KaramasController) return tauriBack(callback);
-  const id = crypto.randomUUID();
-  callbacks.set(id, callback);
-  const subscription = await request<string>({ type: "back", callback: id });
+  const dispose = await listen("android-back", callback);
+  await invoke("intercept_back", { enabled: true });
   return {
     unregister: async () => {
-      callbacks.delete(id);
-      await request({ type: "unlisten", subscription });
+      dispose();
+      await invoke("intercept_back", { enabled: false });
     },
   };
 }
+
 export function getVersion(): Promise<string> {
-  return window.KaramasController
-    ? request({ type: "version" })
-    : tauriVersion();
+  return invoke("get_version");
 }
+
 export function openUrl(url: string): Promise<void> {
-  return window.KaramasController
-    ? request({ type: "openUrl", url })
-    : tauriOpenUrl(url);
+  return invoke("open_url", { url });
 }
-window.addEventListener("android-playback-returned", () => {
-  void tauriInvoke("android_playback_returned");
-});
