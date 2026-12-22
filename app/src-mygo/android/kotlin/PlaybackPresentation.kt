@@ -75,8 +75,9 @@ internal class PlaybackPresentation {
         }
     }
 
-    fun close() {
-        val session = session ?: return
+    /** 把画面移回应用，返回此前是否在外接屏上。 */
+    fun close(): Boolean {
+        val session = session ?: return false
         this.session = null
         val web = session.window.web
         (web.parent as? ViewGroup)?.removeView(web)
@@ -84,6 +85,7 @@ internal class PlaybackPresentation {
         session.window.insetsChanged()
         session.dialog.setOnDismissListener(null)
         session.dialog.dismiss()
+        return true
     }
 
     /** 在每块屏幕的左上角显示编号，三秒后消失。 */

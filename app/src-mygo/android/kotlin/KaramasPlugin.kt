@@ -59,7 +59,8 @@ class KaramasPlugin : MyGoPlugin {
     }
 
     private fun activityEnded(activity: Activity) {
-        playback.close()
+        // 画面随页面移回应用，通知 Go 关闭控制界面。
+        if (playback.close()) PluginHost.emit(ID, "playbackReturned")
         // 系统重建页面时保留会话，用户关闭页面时才结束。
         if (activity.isChangingConfigurations) return
         routing.stop()
