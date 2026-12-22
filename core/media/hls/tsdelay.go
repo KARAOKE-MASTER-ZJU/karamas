@@ -17,8 +17,8 @@ import (
 	"karamas/core/upstream"
 )
 
-// ProbeBytes 识别节目表时读取的分片开头长度。
-const ProbeBytes = 128 * PacketSize
+// probeBytes 识别节目表时读取的分片开头长度。
+const probeBytes = 128 * PacketSize
 
 const probeTimeout = 5 * time.Second
 
@@ -57,7 +57,7 @@ func NewCachedTSDelay(ctx context.Context, song *cache.Song, milliseconds int) (
 }
 
 func readPrefix(ctx context.Context, song *cache.Song, source int) ([]byte, error) {
-	prefix := make([]byte, min(song.Size(source), ProbeBytes))
+	prefix := make([]byte, min(song.Size(source), probeBytes))
 	return prefix, song.Read(ctx, cache.Span{Source: source, Data: prefix})
 }
 
@@ -69,7 +69,7 @@ func NewTSDelay(ctx context.Context, first *url.URL, referer string, millisecond
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Range", upstream.Range{End: ProbeBytes}.Header())
+	req.Header.Set("Range", upstream.Range{End: probeBytes}.Header())
 	resp, err := upstream.Client.Do(req)
 	if err != nil {
 		return nil, upstream.StripURL(err)
@@ -86,7 +86,7 @@ func NewTSDelay(ctx context.Context, first *url.URL, referer string, millisecond
 	if size > 0 && size%PacketSize != 0 {
 		return nil, upstream.Invalid("TS 首片长度未按 188 字节对齐")
 	}
-	prefix, err := io.ReadAll(io.LimitReader(resp.Body, ProbeBytes))
+	prefix, err := io.ReadAll(io.LimitReader(resp.Body, probeBytes))
 	if err != nil {
 		return nil, upstream.StripURL(err)
 	}
@@ -174,8 +174,8 @@ func (d *TSDelay) checkSource(ctx context.Context, song *cache.Song, source int)
 
 // Stream 改写从分片开头读取的 TS 流，先核对开头的节目表。
 func (d *TSDelay) Stream(r io.Reader) (io.Reader, error) {
-	buffered := bufio.NewReaderSize(r, ProbeBytes)
-	prefix, err := buffered.Peek(ProbeBytes)
+	buffered := bufio.NewReaderSize(r, probeBytes)
+	prefix, err := buffered.Peek(probeBytes)
 	if err != nil && err != io.EOF {
 		return nil, upstream.StripURL(err)
 	}
