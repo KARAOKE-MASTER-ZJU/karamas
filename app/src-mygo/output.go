@@ -114,6 +114,10 @@ func keepTitle(w *mygo.Window) {
 
 // openController 在后台打开控制界面，等它和播放文档都准备好后返回；失败时控制界面已关闭。
 func (o *playbackOutput) openController(ctx context.Context, options mygo.WindowOptions) (*mygo.Window, error) {
+	// 准备期间主窗口被关闭就不再等待，否则隐藏的控制界面会让应用继续运行。
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer o.document.OnClosed(cancel)()
 	ready := make(chan struct{})
 	o.mu.Lock()
 	o.controllerReady = ready
