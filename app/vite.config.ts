@@ -4,7 +4,6 @@ import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import { Marked } from "marked";
 
-const host = process.env.TAURI_DEV_HOST;
 const legalModule = "virtual:legal-documents";
 const markdown = new Marked({
   renderer: {
@@ -48,8 +47,6 @@ export const thirdPartyNotices = ${JSON.stringify(markdown.parse(readFileSync(no
   server: {
     port: 1420,
     strictPort: true,
-    host: host || false,
-    hmr: host ? { protocol: "ws", host, port: 1421 } : undefined,
     watch: {
       ignored: [
         "**/src-tauri/**",

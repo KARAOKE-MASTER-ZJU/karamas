@@ -10,17 +10,6 @@ const semver = new RegExp(
   `^${number}\\.${number}\\.${number}(?:-${prerelease}(?:\\.${prerelease})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`,
 );
 
-function replaceVersion(source, pattern, path) {
-  const matches = [...source.matchAll(pattern)];
-  if (matches.length !== 1) {
-    throw new Error(`${path} 中未找到唯一的版本字段`);
-  }
-  return source.replace(
-    pattern,
-    (_, before, after) => `${before}${version}${after}`,
-  );
-}
-
 // 把 [Unreleased] 下的记录归入新版本；已有该版本标题时保持原样。
 function addChangelogHeading(source) {
   const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -50,13 +39,7 @@ try {
     );
   }
 
-  const paths = [
-    "app/package.json",
-    "app/src-tauri/Cargo.toml",
-    "karamas_core/Cargo.toml",
-    "Cargo.lock",
-    "CHANGELOG.md",
-  ];
+  const paths = ["app/package.json", "CHANGELOG.md"];
   const files = paths.map((path) => {
     const absolute = fileURLToPath(new URL(`../../${path}`, import.meta.url));
     return { path, absolute, original: readFileSync(absolute, "utf8") };
@@ -65,28 +48,7 @@ try {
   app.version = version;
   const updated = [
     `${JSON.stringify(app, null, 2)}\n`,
-    ...files
-      .slice(1, 3)
-      .map((file) =>
-        replaceVersion(
-          file.original,
-          /(^\[package\]\r?\n(?:(?!^\[)[\s\S])*?^version\s*=\s*")[^"]+("[^\r\n]*)/gm,
-          file.path,
-        ),
-      ),
-    ["karamas", "karamas_core"].reduce(
-      (lock, name) =>
-        replaceVersion(
-          lock,
-          new RegExp(
-            `(^\\[\\[package\\]\\]\\r?\\nname = "${name}"\\r?\\nversion = ")[^"]+(")`,
-            "gm",
-          ),
-          `${paths[3]} (${name})`,
-        ),
-      files[3].original,
-    ),
-    addChangelogHeading(files[4].original),
+    addChangelogHeading(files[1].original),
   ];
 
   const written = [];
@@ -99,9 +61,9 @@ try {
     for (const file of written) writeFileSync(file.absolute, file.original);
     throw cause;
   }
-  log(`应用和核心库版本已统一更新为 ${version}`);
+  log(`应用版本已更新为 ${version}`);
   log(
-    updated[4] === files[4].original
+    updated[1] === files[1].original
       ? `CHANGELOG.md 已有 [${version}] 记录，未改动`
       : `CHANGELOG.md 已把 [Unreleased] 下的记录归入 [${version}]`,
   );

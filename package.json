@@ -11,18 +11,17 @@
     "check": "pnpm --dir app check",
     "build": "pnpm --dir app build",
     "preview": "pnpm --dir app preview",
-    "tauri": "pnpm --dir app tauri",
-    "android": "pnpm --dir app android",
+    "mygo": "pnpm --dir app mygo",
     "version:set": "node app/scripts/set-version.mjs",
     "lint": "pnpm --dir app lint",
     "lint:fix": "pnpm --dir app lint:fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "fmt:rust": "cargo fmt",
-    "fmt:rust:check": "cargo fmt --check",
+    "fmt:go": "gofmt -w core app/src-mygo",
+    "fmt:go:check": "gofmt -d core app/src-mygo",
     "prepare": "husky",
-    "check:all": "pnpm lint && pnpm format:check && pnpm check && pnpm fmt:rust:check",
-    "fix:all": "pnpm lint:fix && pnpm format && pnpm fmt:rust"
+    "check:all": "pnpm lint && pnpm format:check && pnpm check && pnpm fmt:go:check",
+    "fix:all": "pnpm lint:fix && pnpm format && pnpm fmt:go"
   },
   "devDependencies": {
     "husky": "^9.1.7",
