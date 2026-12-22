@@ -25,77 +25,53 @@ const (
 
 // Playlists 由 DASH 分轨生成的 HLS 清单。
 type Playlists struct {
-	master, video, audio string
-	headers              string
-	// 设备直连上游时为 nil。
-	videoSource, audioSource *Source
+	// Texts 各清单的内容，按 master.m3u8 等资源名查找。
+	Texts map[string]string
+	// Sources 本机代理的分轨，按 video.mp4 等资源名查找；设备直连上游时为空。
+	Sources map[string]*Source
+	// Headers Kodi 等接收端附在地址后的请求选项，用来把防盗链请求头传给上游。
+	Headers string
 }
-
-// Playlist 返回指定名称的清单，不存在时 ok 为 false。
-func (p *Playlists) Playlist(name string) (text string, ok bool) {
-	switch name {
-	case "master.m3u8":
-		return p.master, true
-	case "video.m3u8":
-		return p.video, true
-	case "audio.m3u8":
-		return p.audio, true
-	}
-	return "", false
-}
-
-// Source 返回本机代理的分轨，不存在或由设备直连时为 nil。
-func (p *Playlists) Source(name string) *Source {
-	switch name {
-	case "video.mp4":
-		return p.videoSource
-	case "audio.mp4":
-		return p.audioSource
-	}
-	return nil
-}
-
-// RequestHeaders 返回 Kodi 等接收端附在地址后的请求选项，用来把防盗链请求头传给上游。
-func (p *Playlists) RequestHeaders() string { return p.headers }
 
 // PrepareTracks 读取两条分轨的索引并生成清单。proxy 为真时媒体经本机代理，清单不含上游地址；
 // 声音偏移只在代理时生效，正值延后声音，负值延后画面。
 func PrepareTracks(ctx context.Context, tracks *Tracks, proxy bool, audioDelay int) (*Playlists, error) {
 	started := time.Now()
-	videoDelay := 0
 	if !proxy {
 		audioDelay = 0
-	} else if audioDelay < 0 {
-		videoDelay, audioDelay = -audioDelay, 0
 	}
-	p := &Playlists{}
-	load := func(track *Track, name string, delay int, text *string, source **Source) func(context.Context) error {
-		return func(ctx context.Context) error {
-			s, index, err := newSource(ctx, track, delay)
-			if err != nil {
-				return err
-			}
-			if proxy {
-				*source = s
-			} else {
-				name = s.track.URLs[0]
-			}
-			*text = trackPlaylist(track, name, index)
-			return nil
+	names := [2]string{"video", "audio"}
+	delays := [2]int{max(-audioDelay, 0), max(audioDelay, 0)}
+	var sources [2]*Source
+	var texts [2]string
+	err := parallel.Each(ctx, 2, 2, func(ctx context.Context, i int) error {
+		track := [2]*Track{tracks.Video, tracks.Audio}[i]
+		s, index, err := newSource(ctx, track, delays[i])
+		if err != nil {
+			return err
 		}
-	}
-	err := parallel.Do(ctx,
-		load(tracks.Video, "video.mp4", videoDelay, &p.video, &p.videoSource),
-		load(tracks.Audio, "audio.mp4", audioDelay, &p.audio, &p.audioSource),
-	)
+		media := names[i] + ".mp4"
+		if !proxy {
+			media = s.track.URLs[0]
+		}
+		sources[i], texts[i] = s, trackPlaylist(track, media, index)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if p.master, err = MasterPlaylist(tracks.Video.Codecs, tracks.Audio.Codecs, tracks.Video.Bandwidth+tracks.Audio.Bandwidth); err != nil {
+	master, err := MasterPlaylist(tracks.Video.Codecs, tracks.Audio.Codecs, tracks.Video.Bandwidth+tracks.Audio.Bandwidth)
+	if err != nil {
 		return nil, err
 	}
 	first := tracks.Video.URLs[0]
-	p.headers = url.Values{"Referer": {upstream.Referer(first)}, "User-Agent": {upstream.UserAgent(first)}}.Encode()
+	p := &Playlists{
+		Texts:   map[string]string{"master.m3u8": master, "video.m3u8": texts[0], "audio.m3u8": texts[1]},
+		Headers: url.Values{"Referer": {upstream.Referer(first)}, "User-Agent": {upstream.UserAgent(first)}}.Encode(),
+	}
+	if proxy {
+		p.Sources = map[string]*Source{"video.mp4": sources[0], "audio.mp4": sources[1]}
+	}
 	logger.Infof("HLS 清单就绪: proxy=%t, elapsed_ms=%d", proxy, time.Since(started).Milliseconds())
 	return p, nil
 }

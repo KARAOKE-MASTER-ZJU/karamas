@@ -66,17 +66,17 @@ func TestPlaylistsUseWorkingCDNAfterIndexFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := proxy.Source("video.mp4").track.URLs[0]; got != backup {
+	if got := proxy.Sources["video.mp4"].track.URLs[0]; got != backup {
 		t.Errorf("代理应先使用成功的地址：%s", got)
 	}
-	if text, _ := proxy.Playlist("video.m3u8"); !strings.Contains(text, `URI="video.mp4"`) {
+	if text := proxy.Texts["video.m3u8"]; !strings.Contains(text, `URI="video.mp4"`) {
 		t.Errorf("代理清单：\n%s", text)
 	}
 	direct, err := PrepareTracks(t.Context(), tracks, false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text, _ := direct.Playlist("video.m3u8"); !strings.Contains(text, backup) || strings.Contains(text, "/primary") {
+	if text := direct.Texts["video.m3u8"]; !strings.Contains(text, backup) || strings.Contains(text, "/primary") {
 		t.Errorf("直连清单：\n%s", text)
 	}
 }
@@ -107,7 +107,7 @@ func TestLongTracksPrepareFromIndexOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"video", "audio"} {
-		text, _ := proxy.Playlist(name + ".m3u8")
+		text := proxy.Texts[name+".m3u8"]
 		if n := strings.Count(text, "#EXTINF:"); n != count {
 			t.Errorf("%s 有 %d 个分片", name, n)
 		}
@@ -119,14 +119,14 @@ func TestLongTracksPrepareFromIndexOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text, _ := direct.Playlist("video.m3u8"); !strings.Contains(text, tracks.Video.URLs[0]) {
+	if text := direct.Texts["video.m3u8"]; !strings.Contains(text, tracks.Video.URLs[0]) {
 		t.Error("直连清单应使用上游地址")
 	}
-	if direct.Source("video.mp4") != nil {
+	if direct.Sources["video.mp4"] != nil {
 		t.Error("直连时不提供本机代理")
 	}
-	if !strings.Contains(direct.RequestHeaders(), "Referer=") {
-		t.Errorf("请求头选项 = %s", direct.RequestHeaders())
+	if !strings.Contains(direct.Headers, "Referer=") {
+		t.Errorf("请求头选项 = %s", direct.Headers)
 	}
 }
 

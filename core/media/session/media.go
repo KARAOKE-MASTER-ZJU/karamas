@@ -121,10 +121,10 @@ type tracks struct{ *hls.Playlists }
 func (*tracks) MIME() string       { return MIMEHLS }
 func (*tracks) Player() PlayerType { return PlayerHLS }
 func (t *tracks) Resource(_ context.Context, name string) (Resource, error) {
-	if text, ok := t.Playlist(name); ok {
+	if text, ok := t.Texts[name]; ok {
 		return Playlist(text), nil
 	}
-	source := t.Source(name)
+	source := t.Sources[name]
 	if source == nil {
 		return nil, hls.ErrExpired
 	}
@@ -188,7 +188,7 @@ func DirectURL(media Media, proxyURL string) (string, error) {
 			return m.URL, nil
 		}
 	case *tracks:
-		return proxyURL + "|" + m.RequestHeaders(), nil
+		return proxyURL + "|" + m.Headers, nil
 	}
 	return "", errors.New("未取得所选模式的直连媒体")
 }
