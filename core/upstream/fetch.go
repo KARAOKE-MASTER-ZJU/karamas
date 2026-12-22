@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -110,12 +111,34 @@ func FetchSegmentRange(ctx context.Context, rawURL string, r Range, total int64,
 	return fetchRange(ctx, rawURL, r, total, referer, true)
 }
 
-func fetchRange(ctx context.Context, rawURL string, r Range, total int64, referer string, acceptWhole bool) ([]byte, error) {
-	if r.Start < 0 || r.Start >= r.End || r.End > total || r.Len() > maxRangeBytes {
-		return nil, Invalid("读取范围无效：%d-%d/%d", r.Start, r.End, total)
+// FetchSized 读取长度未知的文件的指定范围，同时返回文件总长；范围超出文件时只读到末尾。
+func FetchSized(ctx context.Context, rawURL string, r Range) (data []byte, total int64, err error) {
+	if r.Start < 0 || r.Len() <= 0 || r.Len() > maxRangeBytes {
+		return nil, 0, Invalid("读取范围无效：%d-%d", r.Start, r.End)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, rangeTimeout)
 	defer cancel()
+	resp, err := requestRange(ctx, rawURL, r, Referer(rawURL))
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return nil, 0, &StatusError{"读取媒体失败", resp.StatusCode}
+	}
+	_, size, _ := strings.Cut(resp.Header.Get("Content-Range"), "/")
+	total, _ = strconv.ParseInt(size, 10, 64)
+	r.End = min(r.End, total)
+	if resp.StatusCode != http.StatusPartialContent || r.Len() <= 0 || resp.Header.Get("Content-Range") != r.ContentRange(total) {
+		return nil, 0, rangeIgnored(resp)
+	}
+	data, err = readExactly(resp.Body, r.Len())
+	return data, total, err
+}
+
+const rangeTimeout = 10 * time.Second
+
+func requestRange(ctx context.Context, rawURL string, r Range, referer string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, Invalid("媒体地址无效")
@@ -125,34 +148,55 @@ func fetchRange(ctx context.Context, rawURL string, r Range, total int64, refere
 	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("Range", r.Header())
 	resp, err := Client.Do(req)
+	return resp, StripURL(err)
+}
+
+func rangeIgnored(resp *http.Response) error {
+	return Invalid("上游没有按请求的范围返回（HTTP %d，Content-Range %s）", resp.StatusCode, strconv.Quote(resp.Header.Get("Content-Range")))
+}
+
+// readExactly 读取整个响应体，长度必须正好为 n。
+func readExactly(body io.Reader, n int64) ([]byte, error) {
+	data := make([]byte, n)
+	if _, err := io.ReadFull(body, data); err != nil {
+		return nil, truncated(err)
+	}
+	// 多出的数据说明声明的范围不可信。
+	if extra, _ := io.CopyN(io.Discard, body, 1); extra != 0 {
+		return nil, Invalid("上游返回的数据超出请求范围")
+	}
+	return data, nil
+}
+
+func fetchRange(ctx context.Context, rawURL string, r Range, total int64, referer string, acceptWhole bool) ([]byte, error) {
+	if r.Start < 0 || r.Start >= r.End || r.End > total || r.Len() > maxRangeBytes {
+		return nil, Invalid("读取范围无效：%d-%d/%d", r.Start, r.End, total)
+	}
+	ctx, cancel := context.WithTimeout(ctx, rangeTimeout)
+	defer cancel()
+	resp, err := requestRange(ctx, rawURL, r, referer)
 	if err != nil {
-		return nil, StripURL(err)
+		return nil, err
 	}
 	defer resp.Body.Close()
 	expected := r.ContentRange(total)
-	if resp.StatusCode/100 != 2 {
-		return nil, &StatusError{"读取 " + expected + " 失败", resp.StatusCode}
-	}
 	switch {
+	case resp.StatusCode/100 != 2:
+		return nil, &StatusError{"读取 " + expected + " 失败", resp.StatusCode}
 	case resp.StatusCode == http.StatusPartialContent && resp.Header.Get("Content-Range") == expected:
+		return readExactly(resp.Body, r.Len())
 	case acceptWhole && resp.StatusCode == http.StatusOK && resp.ContentLength == total:
 		if _, err := io.CopyN(io.Discard, resp.Body, r.Start); err != nil {
 			return nil, truncated(err)
 		}
-	default:
-		return nil, Invalid("上游没有按请求的范围返回（HTTP %d，Content-Range %s）", resp.StatusCode, strconv.Quote(resp.Header.Get("Content-Range")))
-	}
-	data := make([]byte, r.Len())
-	if _, err := io.ReadFull(resp.Body, data); err != nil {
-		return nil, truncated(err)
-	}
-	if resp.StatusCode == http.StatusPartialContent {
-		// 多出的数据说明声明的范围不可信。
-		if n, _ := io.CopyN(io.Discard, resp.Body, 1); n != 0 {
-			return nil, Invalid("上游返回的数据超出请求范围")
+		data := make([]byte, r.Len())
+		if _, err := io.ReadFull(resp.Body, data); err != nil {
+			return nil, truncated(err)
 		}
+		return data, nil
+	default:
+		return nil, rangeIgnored(resp)
 	}
-	return data, nil
 }
 
 func truncated(err error) error {
