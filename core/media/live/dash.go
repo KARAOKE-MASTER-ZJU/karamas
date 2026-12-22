@@ -185,6 +185,10 @@ func (d *dash) segment(ctx context.Context, key segmentKey) ([]byte, error) {
 	if c.data != nil {
 		return c.data, nil
 	}
+	if !d.holds(c) {
+		// 等待期间前一个请求失败，条目已移除。换用缓存里的条目，结果才能留给后面的请求。
+		return d.segment(ctx, key)
+	}
 	data, err := d.download(ctx, key)
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -225,7 +229,13 @@ func (d *dash) entry(key segmentKey) *cached {
 	return c
 }
 
-// trim 在 last 下载结束后整理缓存：移除失败的 last，并把总量控制在上限内。调用时持有 mu。
+func (d *dash) holds(c *cached) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Contains(d.cache, c)
+}
+
+// trim 在 last 下载结束后整理缓存：移除失败的 last，并从最早的分片起清理到上限以内，跳过仍在下载的。调用时持有 mu。
 func (d *dash) trim(last *cached) {
 	if last.data == nil {
 		d.cache = slices.DeleteFunc(d.cache, func(c *cached) bool { return c == last })
@@ -234,11 +244,13 @@ func (d *dash) trim(last *cached) {
 	for _, c := range d.cache {
 		total += len(c.data)
 	}
-	oldest := 0
-	for ; total > cacheBytes; oldest++ {
-		total -= len(d.cache[oldest].data)
-	}
-	d.cache = slices.Delete(d.cache, 0, oldest)
+	d.cache = slices.DeleteFunc(d.cache, func(c *cached) bool {
+		evict := total > cacheBytes && c.data != nil
+		if evict {
+			total -= len(c.data)
+		}
+		return evict
+	})
 }
 
 func playlist(r *representation, name string) (string, error) {
