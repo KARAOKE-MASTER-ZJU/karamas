@@ -1,13 +1,61 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"testing"
+
+	"karamas/core/log"
 )
+
+func TestLogQueriesDoNotDiscardRecords(t *testing.T) {
+	b := newLogBuffer(10)
+	b.write(log.Record{Level: log.Info, Target: "casting", Message: "Original needle"})
+	for range 4 {
+		b.write(log.Record{Level: log.Debug, Target: "poll", Message: "detail"})
+	}
+	if page := b.snapshot(log.Trace, "", 2); len(page.Entries) != 2 || page.Entries[1].ID != 5 || page.Total != 5 {
+		t.Errorf("限制数量后得到 %+v，应为最近两条，共 5 条", page)
+	}
+	if page := b.snapshot(log.Info, " NEEDLE ", 2); len(page.Entries) != 1 || page.Entries[0].ID != 1 || page.Retained != 5 {
+		t.Errorf("按级别和关键字查询得到 %+v，应为第一条，留存 5 条", page)
+	}
+	if page := b.snapshot(log.Trace, "[casting]", 0); page.Total != 1 {
+		t.Errorf("按来源查询得到 %d 条，应为 1 条", page.Total)
+	}
+	if page := b.snapshot(log.Trace, "", 0); len(page.Entries) != 5 {
+		t.Errorf("查询之后剩下 %d 条，应为 5 条", len(page.Entries))
+	}
+}
+
+func TestLogCapacityKeepsLatestRecords(t *testing.T) {
+	b := newLogBuffer(3)
+	ids := func() (ids []uint64) {
+		for _, entry := range b.snapshot(log.Trace, "", 0).Entries {
+			ids = append(ids, entry.ID)
+		}
+		return ids
+	}
+	for range 4 {
+		b.write(log.Record{Level: log.Info, Target: "casting", Message: "event"})
+	}
+	if got := fmt.Sprint(ids()); got != "[2 3 4]" {
+		t.Errorf("超出容量后留下 %s，应为最近三条", got)
+	}
+	b.clear()
+	if page := b.snapshot(log.Trace, "", 0); page.Retained != 0 {
+		t.Errorf("清空后仍有 %d 条", page.Retained)
+	}
+	// 页面按编号区分记录，清空后不能重复使用。
+	b.write(log.Record{Level: log.Info, Target: "casting", Message: "event"})
+	if got := fmt.Sprint(ids()); got != "[5]" {
+		t.Errorf("清空后的新记录编号为 %s，应为 5", got)
+	}
+}
 
 // 崩溃时来不及走普通日志，记录必须在进程退出前写进文件。
 func TestCrashIsRecordedBeforeExit(t *testing.T) {
