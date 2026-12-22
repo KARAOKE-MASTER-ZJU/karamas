@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"io"
+	"iter"
 	"strings"
 )
 
@@ -66,4 +67,45 @@ func (n *Node) Find(name string) *Node {
 		}
 	}
 	return nil
+}
+
+// All 按文档顺序返回全部同名元素，包含自身。
+func (n *Node) All(name string) iter.Seq[*Node] {
+	return func(yield func(*Node) bool) {
+		for c := range n.descendants() {
+			if strings.EqualFold(c.XMLName.Local, name) && !yield(c) {
+				return
+			}
+		}
+	}
+}
+
+// Leaves 按文档顺序返回没有子元素的元素，包含自身。
+func (n *Node) Leaves() iter.Seq[*Node] {
+	return func(yield func(*Node) bool) {
+		for c := range n.descendants() {
+			if len(c.Children) == 0 && !yield(c) {
+				return
+			}
+		}
+	}
+}
+
+func (n *Node) descendants() iter.Seq[*Node] {
+	return func(yield func(*Node) bool) { n.walk(yield) }
+}
+
+func (n *Node) walk(yield func(*Node) bool) bool {
+	if n == nil {
+		return true
+	}
+	if !yield(n) {
+		return false
+	}
+	for _, c := range n.Children {
+		if !c.walk(yield) {
+			return false
+		}
+	}
+	return true
 }

@@ -1,11 +1,7 @@
 // Package diagnostics 提供设备描述、协议查询、播放和网络请求测试，不影响正在进行的投屏。
 package diagnostics
 
-import (
-	"context"
-
-	"karamas/core/model"
-)
+import "karamas/core/model"
 
 // Response 一次测试请求的实际请求和响应，JSON 字段名与页面约定一致。
 type Response struct {
@@ -68,22 +64,6 @@ type ServiceInfo struct {
 	StateVariables []StateVariable `json:"stateVariables"`
 }
 
-// DescribeDevice 读取设备描述。
-func DescribeDevice(ctx context.Context, location string) (*DeviceInfo, error) { panic("未移植") }
-
-// DescribeService 读取一项服务的描述。
-func DescribeService(ctx context.Context, location, serviceID string) (*ServiceInfo, error) {
-	panic("未移植")
-}
-
-// Query 调用服务动作并返回实际请求与响应。
-func Query(ctx context.Context, location, serviceID, action string, args map[string]string) (*Response, error) {
-	panic("未移植")
-}
-
-// Latency 测量一次请求的耗时，lan 表示目标是局域网设备。
-func Latency(ctx context.Context, url string, lan bool) (*Response, error) { panic("未移植") }
-
 // PlaybackTest 一次播放控制测试，字段按 Action 取用。
 type PlaybackTest struct {
 	// Action load、play、pause、stop、read、readVolume、seek 或 volume。
@@ -95,32 +75,24 @@ type PlaybackTest struct {
 	Volume  int          `json:"volume"`
 }
 
+// State 一项功能的测试状态。
+type State string
+
+const (
+	Running State = "running"
+	Passed  State = "passed"
+	Failed  State = "failed"
+	// Undeclared 设备没有提供对应的服务。
+	Undeclared State = "undeclared"
+	Skipped    State = "skipped"
+)
+
 // FunctionCheck 自动测试中一项功能的进展。
 type FunctionCheck struct {
-	Title   string `json:"title"`
-	Service string `json:"service"`
-	Action  string `json:"action"`
-	// State running、passed、failed、undeclared 或 skipped。
-	State    string    `json:"state"`
+	Title    string    `json:"title"`
+	Service  string    `json:"service"`
+	Action   string    `json:"action"`
+	State    State     `json:"state"`
 	Detail   string    `json:"detail"`
 	Response *Response `json:"response"`
 }
-
-// Tester 在一台设备上执行播放测试，媒体由独立的本机服务提供。
-type Tester struct{ Location string }
-
-// NewTester 创建指定设备的测试器。
-func NewTester(location string) *Tester { return &Tester{Location: location} }
-
-// Execute 执行一次播放测试，返回期间的全部请求。
-func (t *Tester) Execute(ctx context.Context, test PlaybackTest) ([]Response, error) {
-	panic("未移植")
-}
-
-// TestFunctions 依次测试设备的各项功能，每次状态变化调用 onCheck，结束时停止播放。
-func (t *Tester) TestFunctions(ctx context.Context, songURL string, onCheck func(FunctionCheck)) error {
-	panic("未移植")
-}
-
-// Close 停止测试使用的媒体服务。
-func (t *Tester) Close() {}
