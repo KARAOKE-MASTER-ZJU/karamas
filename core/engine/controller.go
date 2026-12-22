@@ -33,12 +33,14 @@ type Controller struct {
 // NewController 创建没有会话的控制器。
 func NewController() *Controller {
 	c := &Controller{Settings: settings.NewDLNA()}
-	c.Settings.OnChange(func() {
-		if e := c.peek(); e != nil {
-			e.notify()
-		}
-	})
+	c.Settings.OnChange(c.notify)
 	return c
+}
+
+func (c *Controller) notify() {
+	if e := c.peek(); e != nil {
+		e.notify()
+	}
 }
 
 // Options 建立会话的共用参数。
@@ -67,7 +69,6 @@ func (c *Controller) Current() (*Engine, error) {
 func (c *Controller) StartDLNA(ctx context.Context, o Options, location string) error {
 	return c.start(o, func() (*Engine, string, error) {
 		logger.Infof("开始连接 DLNA 设备: %s, Room: %s", location, o.RoomID)
-		c.Settings.Reset(o.Quality)
 		device, err := dlna.DeviceFromURL(ctx, location)
 		if err != nil {
 			return nil, "", err
@@ -80,7 +81,7 @@ func (c *Controller) StartDLNA(ctx context.Context, o Options, location string) 
 		if err != nil {
 			return nil, "", err
 		}
-		return c.assemble(o, dlna.NewCaster(device, srv, c.Settings), srv), device.Name, nil
+		return c.assemble(o, dlna.NewCaster(device, srv, c.Settings, o.Quality, c.notify), srv), device.Name, nil
 	})
 }
 

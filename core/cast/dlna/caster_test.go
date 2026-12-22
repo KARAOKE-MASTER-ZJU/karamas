@@ -64,7 +64,7 @@ func newTestCaster(t *testing.T, tv *fakeTV) (*caster, *settings.DLNA) {
 		t.Fatal(err)
 	}
 	t.Cleanup(srv.Close)
-	return NewCaster(renderer(t), srv, options).(*caster), options
+	return NewCaster(renderer(t), srv, options, model.Choice{Quality: model.P720, Format: model.MP4}, func() {}).(*caster), options
 }
 
 // media 提供一个普通 MP4、一个 HLS 点播和一个不结束的 HLS 直播，/slow 开头的地址等到请求取消。
@@ -153,15 +153,15 @@ func TestRejectedFormatFallsBack(t *testing.T) {
 	c, options := newTestCaster(t, tv)
 	options.SetHLS(true)
 	preferred := model.Choice{Quality: model.P720, Format: model.TS}
-	options.SetPreferred(preferred)
+	c.preferred = preferred
 	if err := c.PlaySong(t.Context(), media(t, nil)+"/song.m3u8"); err != nil {
 		t.Fatal(err)
 	}
 	if _, uri := tv.take(); !strings.HasSuffix(uri, "/master.m3u8") {
 		t.Errorf("地址 = %s", uri)
 	}
-	if format, ok := c.Format(); !ok || format != model.HLS || options.Preferred() != preferred {
-		t.Errorf("实际 = %s, %t，偏好 = %v", format, ok, options.Preferred())
+	if format, ok := c.Format(); !ok || format != model.HLS || c.preferred != preferred {
+		t.Errorf("实际 = %s, %t，偏好 = %v", format, ok, c.preferred)
 	}
 
 	tv.reject = func(string) bool { return true }

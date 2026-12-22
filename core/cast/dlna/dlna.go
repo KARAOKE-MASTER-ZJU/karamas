@@ -26,6 +26,8 @@ type caster struct {
 	device  *Device
 	server  *server.Server
 	options *settings.DLNA
+	// notify 在设备自行暂停或恢复时调用。
+	notify func()
 	// commands 让发往设备的命令依次执行。
 	commands parallel.Lock
 
@@ -37,11 +39,14 @@ type caster struct {
 	// loaded 设备正在使用的媒体会话，直连上游的单个文件没有会话。
 	loaded *session.Session
 	live   bool
+	// preferred 用户选择的清晰度和取源方式；actual 当前歌曲实际使用的组合，尚未取源时为 nil。
+	preferred model.Choice
+	actual    *model.Choice
 }
 
 // NewCaster 创建投屏器；srv 由引擎关闭。
-func NewCaster(device *Device, srv *server.Server, options *settings.DLNA) cast.Caster {
-	return &caster{device: device, server: srv, options: options, commands: parallel.NewLock()}
+func NewCaster(device *Device, srv *server.Server, options *settings.DLNA, preferred model.Choice, notify func()) cast.Caster {
+	return &caster{device: device, server: srv, options: options, preferred: preferred, notify: notify, commands: parallel.NewLock()}
 }
 
 func (c *caster) Kind() cast.Kind { return cast.DLNA }
@@ -53,10 +58,9 @@ func (c *caster) Capabilities() cast.Capabilities {
 func (c *caster) Close() { c.server.Sessions.Clear() }
 
 func (c *caster) PlaySong(ctx context.Context, song string) error {
-	c.options.ClearActual()
 	c.mu.Lock()
 	c.playback.beginSong()
-	c.song, c.live = song, false
+	c.song, c.live, c.actual = song, false, nil
 	c.sequence++
 	c.mu.Unlock()
 	return c.reload(ctx, song, 0, "播放歌曲")
@@ -105,9 +109,12 @@ type source struct {
 
 func (l *load) run(ctx context.Context) error {
 	started := time.Now()
+	l.mu.Lock()
+	preferred := l.preferred
+	l.mu.Unlock()
 	current := l.server.Sessions.Activate(session.Request{
 		Song:      l.song,
-		Preferred: l.options.Preferred(),
+		Preferred: preferred,
 		Allowed:   l.allowed,
 		HLSDirect: l.mode.Direct() && slices.Contains(l.allowed, model.HLS) && sources.SupportsSplitTracks(l.song),
 	})
@@ -247,8 +254,8 @@ func (l *load) send(ctx context.Context, current *session.Session, media *source
 			return l.failure("恢复播放进度", err)
 		}
 	}
-	l.options.SetActual(media.choice)
 	l.mu.Lock()
+	l.actual = &media.choice
 	l.playback.start(media.uri, l.position)
 	l.mu.Unlock()
 	return nil
@@ -387,7 +394,7 @@ func (c *caster) Refresh(ctx context.Context) {
 	changed := !c.live && c.playback.report(revision, at)
 	c.mu.Unlock()
 	if changed {
-		c.options.Notify()
+		c.notify()
 	}
 }
 
@@ -458,27 +465,41 @@ func (c *caster) currentSong() string {
 
 // SetChoice 保存偏好并按可用档位重新加载当前歌曲；临时回退不覆盖偏好。
 func (c *caster) SetChoice(ctx context.Context, choice model.Choice) error {
-	previous := c.options.Preferred()
-	if actual, ok := c.options.Actual(); ok && previous == choice && actual == choice {
+	c.mu.Lock()
+	previous, actual, song := c.preferred, c.actual, c.song
+	c.preferred = choice
+	c.mu.Unlock()
+	if previous == choice && actual != nil && *actual == choice {
 		return nil
 	}
 	logger.Infof("切换 DLNA 清晰度偏好: %v -> %v", previous, choice)
-	c.options.SetPreferred(choice)
-	song := c.currentSong()
 	if song == "" {
 		return nil
 	}
 	at, _ := c.Snapshot()
 	if err := c.reload(ctx, song, at.Progress.Current, "清晰度切换"); err != nil {
-		c.options.SetPreferred(previous)
+		c.mu.Lock()
+		c.preferred = previous
+		c.mu.Unlock()
 		return err
 	}
 	return nil
 }
 
-func (c *caster) Quality() (model.Quality, bool) { return c.options.Quality(), true }
+func (c *caster) Quality() (model.Quality, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.actual != nil {
+		return c.actual.Quality, true
+	}
+	return c.preferred.Quality, true
+}
 
 func (c *caster) Format() (model.Format, bool) {
-	actual, ok := c.options.Actual()
-	return actual.Format, ok
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.actual == nil {
+		return "", false
+	}
+	return c.actual.Format, true
 }
