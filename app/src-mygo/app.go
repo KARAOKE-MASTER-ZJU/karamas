@@ -28,8 +28,9 @@ type App struct {
 	// 持有期间会等待主线程，不能在主线程上获取。
 	casting sync.Mutex
 
-	loginMu     sync.Mutex
-	cancelLogin context.CancelFunc
+	loginMu sync.Mutex
+	// cancelLogin 正在进行的扫码登录，取消后立即清空，不等它返回就能重新登录。
+	cancelLogin *context.CancelFunc
 
 	testerMu sync.Mutex
 	tester   *diagnostics.Tester

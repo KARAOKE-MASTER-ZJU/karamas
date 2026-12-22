@@ -19,11 +19,13 @@ func (a *App) LoginBilibili(ctx context.Context, args struct {
 		a.loginMu.Unlock()
 		return nil, failure("BUSY", "已有扫码登录正在进行")
 	}
-	a.cancelLogin = cancel
+	a.cancelLogin = &cancel
 	a.loginMu.Unlock()
 	defer func() {
 		a.loginMu.Lock()
-		a.cancelLogin = nil
+		if a.cancelLogin == &cancel {
+			a.cancelLogin = nil
+		}
 		a.loginMu.Unlock()
 	}()
 
@@ -39,7 +41,8 @@ func (a *App) CancelBilibiliLogin() {
 	a.loginMu.Lock()
 	defer a.loginMu.Unlock()
 	if a.cancelLogin != nil {
-		a.cancelLogin()
+		(*a.cancelLogin)()
+		a.cancelLogin = nil
 	}
 }
 
