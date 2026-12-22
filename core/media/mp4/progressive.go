@@ -74,6 +74,8 @@ func PrepareProgressive(ctx context.Context, url string, audioDelay int) (*virtu
 }
 
 // shiftMovie 延后音频或视频轨道，并就地更新影片时长。
+//
+// mvhd 移到最前，其余顺序不变：ffmpeg 读到轨道的编辑列表时就要用到 mvhd 的时间刻度。
 func shiftMovie(moov box, audioDelay int) (box, error) {
 	children, err := parse(moov.body())
 	if err != nil {
@@ -89,12 +91,14 @@ func shiftMovie(moov box, audioDelay int) (box, error) {
 	}
 	delay := delayTicks(max(audioDelay, -audioDelay), movie.timescale)
 	duration := movie.duration
-	parts := make([][]byte, len(children))
+	parts := [][]byte{mvhd}
 	found := false
-	for i, c := range children {
+	for _, c := range children {
 		switch {
 		case c.kind() == "mvex":
 			return nil, upstream.Invalid("分片 MP4 不能按普通 MP4 处理")
+		case c.kind() == "mvhd":
+			continue
 		case c.kind() == "trak" && delayed(c, audioDelay):
 			found = true
 			tkhd, err := child(c, "tkhd")
@@ -117,7 +121,7 @@ func shiftMovie(moov box, audioDelay int) (box, error) {
 				return nil, err
 			}
 		}
-		parts[i] = c
+		parts = append(parts, c)
 	}
 	if !found {
 		return nil, upstream.Invalid("MP4 缺少需要调整的音视频轨道")
