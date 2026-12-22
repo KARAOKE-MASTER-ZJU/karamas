@@ -173,8 +173,5 @@ func (a *App) SetDlnaHlsDirect(args enabledArgs) { a.engine.Settings.SetHLS(args
 // SetProxyDeviceOnly 设置媒体代理是否仅允许当前连接设备访问。
 func (a *App) SetProxyDeviceOnly(args enabledArgs) { a.engine.Settings.SetDeviceOnly(args.Enabled) }
 
-// GetDlnaDirect 读取 DLNA 直连设置。
-func (a *App) GetDlnaDirect() bool { return a.engine.Settings.Direct() }
-
 // DefaultDeviceName 网页遥控使用的默认设备名称。
 func (a *App) DefaultDeviceName() string { return engine.DefaultClientName() }
