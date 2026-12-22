@@ -207,16 +207,14 @@ func (s *Session) WarmSeek(seconds int) {
 	if !ok || s.Stopped() {
 		return
 	}
-	parts, err := f.Plan(f.WarmupRange(seconds))
-	if err != nil {
-		return
-	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.stopWarm = cancel
 	go func() {
 		defer cancel()
 		started := time.Now()
-		if err := f.song.Warm(ctx, parts); err == nil {
+		// 读一遍即可让缓存块就位，内容丢弃。
+		window := f.WarmupRange(seconds)
+		if err := f.readAt(ctx, make([]byte, window.Len()), window.Start); err == nil {
 			logger.Debugf("定位窗口预取完成: target=%ds, elapsed_ms=%d", seconds, time.Since(started).Milliseconds())
 		} else if ctx.Err() == nil {
 			logger.Debugf("定位预取未完成: target=%ds, error=%v", seconds, err)

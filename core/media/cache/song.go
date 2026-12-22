@@ -136,7 +136,6 @@ func (s *Song) blockRange(k key) upstream.Range {
 
 // piece 一次读取落在单个缓存块内的部分。
 type piece struct {
-	key    key
 	offset int64
 	data   []byte
 }
@@ -162,11 +161,12 @@ func (s *Song) Read(ctx context.Context, spans ...Span) error {
 			if _, ok := pieces[k]; !ok {
 				order = append(order, k)
 			}
-			pieces[k] = append(pieces[k], piece{k, offset - k.number*s.blockBytes, data[:n]})
+			pieces[k] = append(pieces[k], piece{offset - k.number*s.blockBytes, data[:n]})
 			data, offset = data[n:], offset+n
 		}
 	}
-	return s.each(ctx, order, func(ctx context.Context, k key) error {
+	return parallel.Each(ctx, min(downloads, s.limit), len(order), func(ctx context.Context, i int) error {
+		k := order[i]
 		b, err := s.acquire(ctx, k)
 		if err != nil {
 			return err
@@ -179,38 +179,6 @@ func (s *Song) Read(ctx context.Context, spans ...Span) error {
 		}
 		return nil
 	})
-}
-
-// Warm 按播放顺序预取各部分所在的缓存块。
-func (s *Song) Warm(ctx context.Context, parts []virtualfile.Part) error {
-	var order []key
-	seen := make(map[key]bool)
-	for _, p := range parts {
-		if p.Header || p.Range.Len() <= 0 {
-			continue
-		}
-		for n := p.Range.Start / s.blockBytes; n <= (p.Range.End-1)/s.blockBytes; n++ {
-			if k := (key{p.Source, n}); !seen[k] {
-				seen[k] = true
-				order = append(order, k)
-			}
-		}
-	}
-	return s.each(ctx, order, func(ctx context.Context, k key) error {
-		b, err := s.acquire(ctx, k)
-		if err == nil {
-			s.release(k, b)
-		}
-		return err
-	})
-}
-
-// each 依次处理各块，同时占用的数量不超过缓存容量。
-func (s *Song) each(ctx context.Context, keys []key, f func(context.Context, key) error) error {
-	if len(keys) == 1 {
-		return f(ctx, keys[0])
-	}
-	return parallel.Each(ctx, min(downloads, s.limit), len(keys), func(ctx context.Context, i int) error { return f(ctx, keys[i]) })
 }
 
 // acquire 等待块下载完成并占用它，用完后须调用 release。
