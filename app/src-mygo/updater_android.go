@@ -64,8 +64,6 @@ var androidABI = map[string]string{"arm64": "arm64-v8a", "arm": "armeabi-v7a", "
 func canUpdate() bool { return true }
 
 func findUpdate(ctx context.Context) (*updateInfo, *pendingUpdate, error) {
-	ctx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
-	defer cancel()
 	installed, err := android.VersionCode(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -82,6 +80,9 @@ func findUpdate(ctx context.Context) (*updateInfo, *pendingUpdate, error) {
 }
 
 func checkFeed(ctx context.Context, feed string, installed int64) (*updateInfo, *pendingUpdate, error) {
+	// 每个更新源单独计时，前一个没有响应时仍能尝试下一个。
+	ctx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
+	defer cancel()
 	response, err := getUpdate(ctx, feed)
 	if err != nil {
 		return nil, nil, err

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -14,11 +15,14 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/netproxy"
+
+	"karamas/core/upstream"
 )
 
 const (
 	updateCheckTimeout    = 20 * time.Second
 	updateDownloadTimeout = 15 * time.Minute
+	maxManifestBytes      = 1 << 20
 )
 
 // updateFeeds 依次尝试的更新源，国内网络优先使用 CNB。
@@ -39,18 +43,29 @@ func (s *feedSource) Manifest(ctx context.Context, _ bool) (io.ReadCloser, error
 	name := fmt.Sprintf("update-%s-%s.json", runtime.GOOS, runtime.GOARCH)
 	var last error
 	for _, feed := range updateFeeds {
-		// 只限制建立响应的时间，清单正文很小，由调用方的 ctx 约束。
-		body, err := openURL(ctx, feed+name)
+		data, err := readManifest(ctx, feed+name)
 		if err == nil {
 			s.mu.Lock()
 			s.feed = feed
 			s.mu.Unlock()
-			return body, nil
+			return io.NopCloser(bytes.NewReader(data)), nil
 		}
 		logger.Warnf("检查更新源 %s 失败：%v", feed, err)
 		last = err
 	}
 	return nil, last
+}
+
+// readManifest 每个更新源单独计时，前一个没有响应时仍能尝试下一个。
+func readManifest(ctx context.Context, url string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
+	defer cancel()
+	body, err := openURL(ctx, url)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	return upstream.ReadBody(body, maxManifestBytes)
 }
 
 func (s *feedSource) Open(ctx context.Context, url string) (io.ReadCloser, error) {
@@ -89,8 +104,6 @@ type pendingUpdate struct {
 func canUpdate() bool { return mygo.Updater.Enabled() }
 
 func findUpdate(ctx context.Context) (*updateInfo, *pendingUpdate, error) {
-	ctx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
-	defer cancel()
 	update, err := mygo.Updater.Check(ctx)
 	if err != nil || update == nil {
 		return nil, nil, err
