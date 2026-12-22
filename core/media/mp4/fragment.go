@@ -1,6 +1,7 @@
 package mp4
 
 import (
+	"bytes"
 	"context"
 	"math"
 
@@ -173,7 +174,7 @@ type Patch struct {
 
 // DelayPatches 计算延后分片时间戳要改写的字节，不修改 Moof。
 func (f *Fragment) DelayPatches(timescale uint32, milliseconds int) ([]Patch, error) {
-	shifted := append([]byte(nil), f.Moof...)
+	shifted := bytes.Clone(f.Moof)
 	stamps, err := delayFragment(shifted, timescale, milliseconds)
 	if err != nil {
 		return nil, err
@@ -181,7 +182,8 @@ func (f *Fragment) DelayPatches(timescale uint32, milliseconds int) ([]Patch, er
 	patches := make([]Patch, len(stamps))
 	for i, after := range stamps {
 		start := offsetIn(shifted, after)
-		patches[i] = Patch{Offset: f.Offset + int64(start), Before: f.Moof[start : start+len(after)], After: after}
+		// Moof 可能与即将改写的响应共用内存，须各自复制。
+		patches[i] = Patch{Offset: f.Offset + int64(start), Before: bytes.Clone(f.Moof[start : start+len(after)]), After: bytes.Clone(after)}
 	}
 	return patches, nil
 }

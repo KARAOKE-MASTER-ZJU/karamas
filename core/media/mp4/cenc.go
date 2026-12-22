@@ -1,6 +1,7 @@
 package mp4
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/aes"
 	"crypto/cipher"
@@ -50,7 +51,7 @@ func (b box) free() { copy(b[4:8], "free") }
 
 // NewTrack 解析初始化段。未加密的 H.264、AAC 轨道也可使用。
 func NewTrack(initialization []byte) (*Track, error) {
-	data := append([]byte(nil), initialization...)
+	data := bytes.Clone(initialization)
 	root, err := parse(data)
 	if err != nil {
 		return nil, err

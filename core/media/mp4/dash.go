@@ -1,6 +1,7 @@
 package mp4
 
 import (
+	"bytes"
 	"context"
 	"sync/atomic"
 	"time"
@@ -94,7 +95,7 @@ func loadTrack(ctx context.Context, url, name string) (*trackMetadata, error) {
 			return err
 		}
 		// 只保留 moof，释放一同读取的媒体数据。
-		f.Moof = append([]byte(nil), f.Moof...)
+		f.Moof = bytes.Clone(f.Moof)
 		if size.Add(int64(len(f.Moof))) > maxTrackMetadata {
 			return upstream.Invalid("分轨元数据超出上限")
 		}
