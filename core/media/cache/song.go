@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -60,13 +61,11 @@ type Song struct {
 	cancel context.CancelCauseFunc
 	slots  chan struct{}
 
-	mu      sync.Mutex
-	file    *os.File
-	blocks  map[key]*block
-	free    []int64
-	tick    uint64
-	pending int
-	closed  bool
+	mu     sync.Mutex
+	file   *os.File
+	blocks map[key]*block
+	free   []int64
+	tick   uint64
 	// streams 正在进行的响应流，定位后用来中断旧的响应。
 	streams map[context.Context]context.CancelFunc
 }
@@ -109,22 +108,11 @@ func newSong(sources []virtualfile.Source, referer string, size int64, limit int
 	return s, nil
 }
 
-// Close 中断全部读取和响应流；文件在最后一个读取结束后关闭并删除。
+// Close 中断全部读取和响应流，并删除文件。os.File 会等进行中的读写结束后再释放句柄。
 func (s *Song) Close() {
 	s.cancel(ErrClosed)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.closed = true
-	s.cleanup()
-}
-
-// cleanup 在关闭且无人使用后删除文件，调用时持有 mu。
-func (s *Song) cleanup() {
-	if s.closed && s.pending == 0 && s.file != nil {
-		_ = s.file.Close()
-		_ = os.Remove(s.file.Name())
-		s.file = nil
-	}
+	_ = s.file.Close()
+	_ = os.Remove(s.file.Name())
 }
 
 // Size 返回上游的文件长度。
@@ -175,7 +163,7 @@ func (s *Song) Read(ctx context.Context, spans ...Span) error {
 		defer s.release(k, b)
 		for _, p := range pieces[k] {
 			if _, err := s.file.ReadAt(p.data, b.slot*s.blockBytes+p.offset); err != nil {
-				return err
+				return cmp.Or(context.Cause(s.ctx), err)
 			}
 		}
 		return nil
@@ -212,7 +200,7 @@ func (s *Song) acquire(ctx context.Context, k key) (*block, error) {
 func (s *Song) join(k key) (*block, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if s.ctx.Err() != nil {
 		return nil, ErrClosed
 	}
 	b := s.blocks[k]
@@ -225,13 +213,11 @@ func (s *Song) join(k key) (*block, error) {
 		var ctx context.Context
 		ctx, b.cancel = context.WithCancelCause(s.ctx)
 		s.blocks[k] = b
-		s.pending++
 		go s.download(ctx, k, b)
 	}
 	s.tick++
 	b.used = s.tick
 	b.readers++
-	s.pending++
 	return b, nil
 }
 
@@ -263,11 +249,9 @@ func (s *Song) release(k key, b *block) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b.readers--
-	s.pending--
 	if b.readers == 0 && b.loading {
 		b.cancel(errAbandoned)
 	}
-	s.cleanup()
 }
 
 func (s *Song) download(ctx context.Context, k key, b *block) {
@@ -285,8 +269,6 @@ func (s *Song) download(ctx context.Context, k key, b *block) {
 		s.free = append(s.free, b.slot)
 	}
 	close(b.done)
-	s.pending--
-	s.cleanup()
 }
 
 func (s *Song) fetch(ctx context.Context, k key, slot int64) error {
