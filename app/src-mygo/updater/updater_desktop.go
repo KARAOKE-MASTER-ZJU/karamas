@@ -1,6 +1,6 @@
 //go:build !android && !ios
 
-package main
+package updater
 
 import (
 	"bytes"
@@ -20,13 +20,13 @@ import (
 )
 
 const (
-	updateCheckTimeout    = 20 * time.Second
-	updateDownloadTimeout = 15 * time.Minute
-	maxManifestBytes      = 1 << 20
+	checkTimeout     = 20 * time.Second
+	downloadTimeout  = 15 * time.Minute
+	maxManifestBytes = 1 << 20
 )
 
-// updateFeeds 依次尝试的更新源，国内网络优先使用 CNB。
-var updateFeeds = []string{
+// feeds 依次尝试的更新源，国内网络优先使用 CNB。
+var feeds = []string{
 	"https://cnb.cool/KARAOKE-MASTER-ZJU/karamas/-/releases/latest/download/",
 	"https://github.com/KARAOKE-MASTER-ZJU/karamas/releases/latest/download/",
 }
@@ -42,7 +42,7 @@ type feedSource struct {
 func (s *feedSource) Manifest(ctx context.Context, _ bool) (io.ReadCloser, error) {
 	name := fmt.Sprintf("update-%s-%s.json", runtime.GOOS, runtime.GOARCH)
 	var last error
-	for _, feed := range updateFeeds {
+	for _, feed := range feeds {
 		data, err := readManifest(ctx, feed+name)
 		if err == nil {
 			s.mu.Lock()
@@ -58,7 +58,7 @@ func (s *feedSource) Manifest(ctx context.Context, _ bool) (io.ReadCloser, error
 
 // readManifest 每个更新源单独计时，前一个没有响应时仍能尝试下一个。
 func readManifest(ctx context.Context, url string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	body, err := openURL(ctx, url)
 	if err != nil {
@@ -100,15 +100,15 @@ type pendingUpdate struct {
 	downloaded bool
 }
 
-// canUpdate 开发版、未配置公钥的构建和用 deb 安装的应用不能自行更新。
-func canUpdate() bool { return mygo.Updater.Enabled() }
+// Supported 报告应用能否自行更新：开发版、未配置公钥的构建和用 deb 安装的应用不能自行更新。
+func Supported() bool { return mygo.Updater.Enabled() }
 
-func findUpdate(ctx context.Context) (*updateInfo, *pendingUpdate, error) {
+func findUpdate(ctx context.Context) (*Info, *pendingUpdate, error) {
 	update, err := mygo.Updater.Check(ctx)
 	if err != nil || update == nil {
 		return nil, nil, err
 	}
-	return &updateInfo{update.Version, update.Notes}, &pendingUpdate{update: update}, nil
+	return &Info{update.Version, update.Notes}, &pendingUpdate{update: update}, nil
 }
 
 // download 下载、校验并替换应用文件；正在运行的版本不受影响，重启后才切到新版。
@@ -116,7 +116,7 @@ func (p *pendingUpdate) download(ctx context.Context, _ string, progress func(do
 	if p.downloaded {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, updateDownloadTimeout)
+	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
 	if err := p.update.Install(ctx, progress); err != nil {
 		return err

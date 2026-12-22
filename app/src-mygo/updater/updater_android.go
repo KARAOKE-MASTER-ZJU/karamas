@@ -1,4 +1,4 @@
-package main
+package updater
 
 import (
 	"context"
@@ -23,18 +23,18 @@ import (
 )
 
 const (
-	updateCheckTimeout    = 20 * time.Second
-	updateDownloadTimeout = 15 * time.Minute
-	maxManifestBytes      = 1 << 20
+	checkTimeout     = 20 * time.Second
+	downloadTimeout  = 15 * time.Minute
+	maxManifestBytes = 1 << 20
 )
 
-// updateFeeds 依次尝试的更新源，国内网络优先使用 CNB。
-var updateFeeds = []string{
+// feeds 依次尝试的更新源，国内网络优先使用 CNB。
+var feeds = []string{
 	"https://cnb.cool/KARAOKE-MASTER-ZJU/karamas/-/releases/latest/download/android-update.json",
 	"https://github.com/KARAOKE-MASTER-ZJU/karamas/releases/latest/download/android-update.json",
 }
 
-var updateClient = &http.Client{Transport: upstream.NewTransport(updateCheckTimeout, 30*time.Second)}
+var client = &http.Client{Transport: upstream.NewTransport(checkTimeout, 30*time.Second)}
 
 // androidManifest 更新清单，格式与已发布版本使用的一致。
 type androidManifest struct {
@@ -60,16 +60,16 @@ type pendingUpdate struct {
 // androidABI 更新清单里当前设备使用的安装包。
 var androidABI = map[string]string{"arm64": "arm64-v8a", "arm": "armeabi-v7a", "386": "x86", "amd64": "x86_64"}[runtime.GOARCH]
 
-// canUpdate APK 由系统安装，所有构建都支持。
-func canUpdate() bool { return true }
+// Supported 报告应用能否自行更新：APK 由系统安装，所有构建都支持。
+func Supported() bool { return true }
 
-func findUpdate(ctx context.Context) (*updateInfo, *pendingUpdate, error) {
+func findUpdate(ctx context.Context) (*Info, *pendingUpdate, error) {
 	installed, err := android.VersionCode(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, feed := range updateFeeds {
-		var info *updateInfo
+	for _, feed := range feeds {
+		var info *Info
 		var pending *pendingUpdate
 		if info, pending, err = checkFeed(ctx, feed, installed); err == nil {
 			return info, pending, nil
@@ -79,9 +79,9 @@ func findUpdate(ctx context.Context) (*updateInfo, *pendingUpdate, error) {
 	return nil, nil, err
 }
 
-func checkFeed(ctx context.Context, feed string, installed int64) (*updateInfo, *pendingUpdate, error) {
+func checkFeed(ctx context.Context, feed string, installed int64) (*Info, *pendingUpdate, error) {
 	// 每个更新源单独计时，前一个没有响应时仍能尝试下一个。
-	ctx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	response, err := getUpdate(ctx, feed)
 	if err != nil {
@@ -110,7 +110,7 @@ func checkFeed(ctx context.Context, feed string, installed int64) (*updateInfo, 
 	if artifact.Size <= 0 || len(artifact.SHA256) != sha256.Size*2 {
 		return nil, nil, errors.New("更新信息不完整，请稍后重试")
 	}
-	return &updateInfo{manifest.Version, manifest.Notes}, &pendingUpdate{artifact: artifact, versionCode: manifest.VersionCode}, nil
+	return &Info{manifest.Version, manifest.Notes}, &pendingUpdate{artifact: artifact, versionCode: manifest.VersionCode}, nil
 }
 
 func getUpdate(ctx context.Context, address string) (*http.Response, error) {
@@ -119,7 +119,7 @@ func getUpdate(ctx context.Context, address string) (*http.Response, error) {
 		return nil, err
 	}
 	request.Header.Set("User-Agent", "karamas/"+config.Version)
-	response, err := updateClient.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +135,7 @@ func (p *pendingUpdate) download(ctx context.Context, cache string, progress fun
 	if p.downloaded {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, updateDownloadTimeout)
+	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
 	directory := filepath.Join(cache, "updates")
 	if err := os.MkdirAll(directory, 0o755); err != nil {
