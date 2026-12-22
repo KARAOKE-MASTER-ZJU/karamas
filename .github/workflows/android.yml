@@ -1,0 +1,160 @@
+name: Android 发布包
+
+# 构建单个架构的签名 APK，上传到 Artifacts。
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 要构建的 tag
+        required: true
+        type: string
+      abi:
+        description: APK 的原生库架构，例如 arm64-v8a
+        required: true
+        type: string
+      arch:
+        description: 对应的 Go 架构，例如 arm64
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# 不使用任何缓存（Go、pnpm、Gradle），原因见 ci.yml。
+
+jobs:
+  build:
+    name: 构建 APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      NDK_VERSION: "30.0.16248370"
+      BUILD_TOOLS_VERSION: "36.0.0"
+    steps:
+      - name: 检查 Android 签名配置
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::缺少 GitHub Secret：$name"
+              exit 1
+            fi
+          done
+
+      - name: 检出源码
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: 安装 Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: 安装前端依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 安装 JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # runner 共用出口 IP，几个 Android 任务同时直连 Maven Central 会被限流（429）。
+      - name: Maven Central 改用 Google 镜像
+        run: |
+          init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init_dir"
+          cat > "$init_dir/maven-central-mirror.gradle" <<'GRADLE'
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+
+          def useMirror = { RepositoryHandler repositories ->
+              repositories.withType(MavenArtifactRepository).configureEach { repository ->
+                  if (repository.url.toString().startsWith('https://repo.maven.apache.org/maven2')) {
+                      repository.url = mirror
+                  }
+              }
+          }
+
+          // 插件门户会把 Maven Central 上的包重定向回 Central，镜像要排在门户前面。
+          beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  maven { url = mirror }
+                  gradlePluginPortal()
+              }
+          }
+
+          allprojects {
+              useMirror(buildscript.repositories)
+              useMirror(repositories)
+          }
+          GRADLE
+
+      - name: 安装 Android SDK 和 NDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platforms;android-36 build-tools;${{ env.BUILD_TOOLS_VERSION }} ndk;${{ env.NDK_VERSION }}
+          log-accepted-android-sdk-licenses: false
+
+      - name: 构建并签名 APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KARAMAS_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MYGO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MYGO_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export KARAMAS_ANDROID_KEYSTORE="$RUNNER_TEMP/karamas-release.jks"
+          trap 'rm -f "$KARAMAS_ANDROID_KEYSTORE"' EXIT
+          (umask 077; printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KARAMAS_ANDROID_KEYSTORE")
+          pnpm mygo build -platform "android/${{ inputs.arch }}"
+          version=$(jq -r .version app/package.json)
+          mkdir release
+          mv "app/build/android/karamas-$version.apk" "release/karamas-$version-android-${{ inputs.abi }}.apk"
+
+      - name: 校验 APK 架构和签名
+        env:
+          EXPECTED_ABI: ${{ inputs.abi }}
+        run: |
+          apk=$(echo release/*.apk)
+          abis=$(unzip -Z1 "$apk" 'lib/*/libmygoapp.so' | cut -d/ -f2)
+          if [[ "$abis" != "$EXPECTED_ABI" ]]; then
+            echo "::error::APK 原生库架构不符合预期：$abis"
+            exit 1
+          fi
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          certificate=$("$tools/apksigner" verify --print-certs "$apk")
+          echo "$certificate"
+          if grep -q 'CN=Android Debug' <<< "$certificate"; then
+            echo "::error::APK 使用了调试密钥签名"
+            exit 1
+          fi
+
+      - name: 上传 Android 产物
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-android-${{ inputs.abi }}
+          path: release/*.apk
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
