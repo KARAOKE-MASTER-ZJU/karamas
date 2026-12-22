@@ -39,7 +39,14 @@ func (a *App) watchPlatform() {
 		lan.SetHostNetworks(hosts)
 		lan.SetHotspotInterfaces(state.Hotspots)
 	})
-	android.OnClosed(a.engine.Stop)
+	// 事件在主线程上触发，断开会等待正在进行的启动，不能在这里等。
+	android.OnClosed(func() {
+		go func() {
+			if err := a.DisconnectCasting(context.Background()); err != nil {
+				logger.Warnf("关闭页面后结束投屏失败：%v", err)
+			}
+		}()
+	})
 	android.OnBack(func() { _ = androidBack.Broadcast(nil) })
 	android.OnPlaybackReturned(func() {
 		go func() {
