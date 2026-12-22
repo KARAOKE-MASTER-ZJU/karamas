@@ -3,20 +3,25 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, go]
   workflow_dispatch:
+  # 发布流程用同一套检查，传入要发布的 tag。
+  workflow_call:
+    inputs:
+      ref:
+        description: 要检查的 tag
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
-  RUST_VERSION: "1.98.1"
+# 发布时不使用缓存：缓存按 tag 隔离，下一个版本读不到，
+# 存下的内容只会把 main 上的缓存挤出 10 GB 的仓库上限。
 
 jobs:
   frontend:
@@ -27,6 +32,7 @@ jobs:
       - name: 检出源码
         uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: 安装 Node.js
@@ -38,7 +44,7 @@ jobs:
       - name: 安装 pnpm 并恢复缓存
         uses: pnpm/action-setup@v6
         with:
-          cache: true
+          cache: ${{ !inputs.ref }}
 
       - name: 安装前端依赖
         run: pnpm install --frozen-lockfile
@@ -55,66 +61,48 @@ jobs:
       - name: 构建前端
         run: pnpm build
 
-  desktop:
-    name: Rust 检查（${{ matrix.os }}）
+  go:
+    name: Go 检查（${{ matrix.os }}）
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - name: 检出源码
         uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
-      - name: 安装 Linux 系统依赖
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
-            build-essential libwebkit2gtk-4.1-dev libxdo-dev \
-            libssl-dev libayatana-appindicator3-dev librsvg2-dev
-
-      - name: 安装 Rust
-        uses: dtolnay/rust-toolchain@master
+      - name: 安装 Go
+        uses: actions/setup-go@v7
         with:
-          toolchain: ${{ env.RUST_VERSION }}
-          components: rustfmt
+          go-version-file: go.mod
+          cache: ${{ !inputs.ref }}
 
-      # 缓存按分支隔离，只有 main 上存的缓存能被之后的运行读到。
-      - name: 恢复 Rust 缓存
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ". -> target"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: 检查 Rust 格式
+      - name: 检查 Go 格式
         if: runner.os == 'Linux'
-        run: cargo fmt --check
+        run: gofmt -d core app/src-mygo
 
-      - name: 检查 Rust 工作区
-        run: cargo check --workspace --locked
+      - name: 静态检查
+        run: go vet ./...
 
-      - name: 运行核心库测试
-        if: runner.os == 'Linux'
-        run: cargo test -p karamas_core --lib --locked
-
-      - name: 运行应用层测试
-        if: runner.os == 'Linux'
-        run: cargo test -p karamas --lib --locked
+      - name: 运行测试
+        run: go test -race ./...
 
   android:
     name: Android arm64 编译检查
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     env:
       NDK_VERSION: "30.0.16248370"
     steps:
       - name: 检出源码
         uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: 安装 SDK 工具所需的 JDK
@@ -129,30 +117,17 @@ jobs:
           packages: ndk;${{ env.NDK_VERSION }}
           log-accepted-android-sdk-licenses: false
 
-      - name: 安装 bindgen 依赖
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libclang-dev
-
-      - name: 安装 Rust 和 Android 编译目标
-        uses: dtolnay/rust-toolchain@master
+      - name: 安装 Go
+        uses: actions/setup-go@v7
         with:
-          toolchain: ${{ env.RUST_VERSION }}
-          targets: aarch64-linux-android
+          go-version-file: go.mod
+          cache: ${{ !inputs.ref }}
 
-      - name: 恢复 Rust 缓存
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ". -> target"
-          key: android-aarch64-${{ env.NDK_VERSION }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: 检查 Android 目标的 Rust 工作区
+      - name: 检查 Android 目标的 Go 代码
+        env:
+          GOOS: android
+          GOARCH: arm64
+          CGO_ENABLED: "1"
         run: |
-          toolchain="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64"
-          export CC_aarch64_linux_android="$toolchain/bin/aarch64-linux-android24-clang"
-          export AR_aarch64_linux_android="$toolchain/bin/llvm-ar"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
-          # 与应用的 minSdk 24 保持一致，QuickJS bindgen 使用 NDK 的目标头文件。
-          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android24 --sysroot=$toolchain/sysroot -I$toolchain/sysroot/usr/include/aarch64-linux-android"
-          cargo check --workspace --target aarch64-linux-android --locked
+          export CC="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+          go vet ./...
