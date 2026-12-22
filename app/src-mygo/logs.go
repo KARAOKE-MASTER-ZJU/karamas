@@ -93,14 +93,37 @@ func startLogging(directory string) *logBuffer {
 	return b
 }
 
-// recordCrashes 让运行时在进程崩溃退出前写下 panic 和全部调用栈。
+// crashSeparator 每条崩溃记录的结尾，与已发布版本一致。
+const crashSeparator = "----\n"
+
+// recordCrashes 让运行时在进程崩溃退出前写下 panic 和出错协程的调用栈。
 func recordCrashes(path string) error {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_RDWR, 0o644)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
+	if err := stampCrash(file); err != nil {
+		return err
+	}
 	return debug.SetCrashOutput(file, debug.CrashOptions{})
+}
+
+// stampCrash 给上次的崩溃记录补上时间。运行时写下的内容不带时间，以文件修改时间为准。
+func stampCrash(file *os.File) error {
+	info, err := file.Stat()
+	if err != nil || info.Size() == 0 {
+		return err
+	}
+	end := make([]byte, min(info.Size(), int64(len(crashSeparator))))
+	if _, err := file.ReadAt(end, info.Size()-int64(len(end))); err != nil {
+		return err
+	}
+	if string(end) == crashSeparator {
+		return nil
+	}
+	_, err = fmt.Fprintf(file, "崩溃时间：%s\n%s", info.ModTime().Format(logTimeFormat), crashSeparator)
+	return err
 }
 
 // standardLog 收下 MyGO 和标准库写到标准日志的内容。
