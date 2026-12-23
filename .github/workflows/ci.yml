@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, go]
+    branches: [main]
   workflow_dispatch:
   # 发布流程用同一套检查，传入要发布的 tag。
   workflow_call:
