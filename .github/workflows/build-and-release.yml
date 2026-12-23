@@ -24,7 +24,7 @@ defaults:
 env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
-# 桌面打包不使用缓存，原因见 ci.yml。
+# 桌面打包不使用缓存：编译参数与 CI 的检查不同，用不上 main 的编译结果。
 
 jobs:
   # 版本号不一致或缺少当前版本的更新日志时，在开始构建前失败。

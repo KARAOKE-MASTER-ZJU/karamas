@@ -20,8 +20,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
 
-# 发布时不使用缓存：缓存按 tag 隔离，下一个版本读不到，
-# 存下的内容只会把 main 上的缓存挤出 10 GB 的仓库上限。
+# tag 能读取 main 上的缓存。发布前的检查与 main 相同，可以直接复用。
 
 jobs:
   frontend:
@@ -44,7 +43,7 @@ jobs:
       - name: 安装 pnpm 并恢复缓存
         uses: pnpm/action-setup@v6
         with:
-          cache: ${{ !inputs.ref }}
+          cache: true
 
       - name: 安装前端依赖
         run: pnpm install --frozen-lockfile
@@ -80,7 +79,6 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          cache: ${{ !inputs.ref }}
 
       - name: 检查 Go 格式
         if: runner.os == 'Linux'
