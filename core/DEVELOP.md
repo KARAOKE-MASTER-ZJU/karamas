@@ -343,5 +343,3 @@ git diff v<上次同步的版本号> v<新版本号> -- karamas_core app/src-tau
 ```
 
 Go 版以功能和对外行为一致为目标，实现方式无须与 Rust 版相同。
-
-功能补齐并通过检查后，在 `go` 分支创建并推送标签 `go-sync/v<版本号>`。[Go Sync Build](../.github/workflows/go-sync.yml) 会构建 arm64-v8a 测试包，并上传到该次运行的 Artifacts。
