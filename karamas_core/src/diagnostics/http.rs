@@ -189,7 +189,8 @@ async fn lan_exchange(
         .uri(request.url.as_str());
     *builder.headers_mut().ok_or("请求地址无效")? = headers;
     let http_request = builder.body(Full::new(Bytes::from(request.body)))?;
-    let response = lan::http::send(http_request, deadline).await?;
+    // 诊断要保留设备第一次响应或断开的结果。
+    let response = lan::http::send(http_request, deadline, lan::http::Retry::Never).await?;
     record_head(
         result,
         response.version(),
