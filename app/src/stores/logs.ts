@@ -4,7 +4,7 @@ import type { LogLevel } from "@/types";
 import { usePreferencesStore } from "@/stores/preferences";
 import { castingApi, isTauri } from "@/services/casting";
 
-// 应用日志记录配置，日志留存在 Rust 内存中。
+// 应用日志记录配置，日志留存在外壳内存中。
 export const useLogsStore = defineStore("logs", () => {
   const preferences = usePreferencesStore();
   const recordingLevel = ref<LogLevel>(preferences.preferences.logLevel);

@@ -1,6 +1,6 @@
 import type { LogEntry } from "@/types";
 
-// 嵌套会话沿用 Rust 的字段名，仅通过原生接口保存。
+// 嵌套会话沿用外壳的字段名，仅通过原生接口保存。
 export interface BilibiliSession {
   access_token: string;
   mid: number;

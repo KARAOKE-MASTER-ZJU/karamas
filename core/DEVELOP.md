@@ -333,13 +333,3 @@ go run /tmp/karamas-probe/main.go BV1GJ411x7h7
 | `LAN`                         | 系统网络变化和 Android 网络绑定                        |
 
 默认记录 `info` 及以上级别。应用中可在设置页调整，临时程序中调用 `log.SetLevel(log.Debug)`。
-
-## 同步 Rust 版更新
-
-`main` 分支维护 Rust 版，`go` 分支在 `main` 发布新版本后补齐功能。同步前，先查看两个版本之间核心和外壳的改动：
-
-```sh
-git diff v<上次同步的版本号> v<新版本号> -- karamas_core app/src-tauri
-```
-
-Go 版以功能和对外行为一致为目标，实现方式无须与 Rust 版相同。

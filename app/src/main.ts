@@ -9,7 +9,7 @@ import { router } from "@/router";
 import { castingApi, errorMessage, isTauri } from "@/services/casting";
 import "@/style.css";
 
-// 主页面上报启动阶段，由 Rust 汇总成一行耗时日志。
+// 主页面上报启动阶段，由外壳汇总成一行耗时日志。
 function reportStartup(stage: "script" | "output" | "mounted") {
   if (isPlaybackController || !isTauri()) return;
   void castingApi.reportStartupStage(stage, Date.now()).catch(() => undefined);

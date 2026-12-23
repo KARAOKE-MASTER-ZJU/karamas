@@ -13,8 +13,6 @@ export default withVueTs(
   globalIgnores([
     "**/dist/**",
     "**/coverage/**",
-    "**/target/**",
-    "src-tauri/**",
     "src-mygo/**",
     "build/**",
     ".mygo/**",

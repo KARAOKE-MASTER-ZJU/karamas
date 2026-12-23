@@ -16,11 +16,7 @@ app/
 └── vite.config.ts       # 前端构建配置
 go.mod                   # Go 模块，包含 core 和 app/src-mygo
 package.json             # 根目录命令入口和格式化工具
-karamas_core/            # Rust 版核心库
-app/src-tauri/           # Rust 版 Tauri 外壳
 ```
-
-`karamas_core/` 和 `app/src-tauri/` 供对照 Rust 版的行为，不参与构建和检查，不要修改。
 
 下文命令均在仓库根目录执行。前端构建产物位于 `app/dist/`，安装包位于 `app/build/<系统>-<架构>/`。
 

@@ -48,12 +48,7 @@ export const thirdPartyNotices = ${JSON.stringify(markdown.parse(readFileSync(no
     port: 1420,
     strictPort: true,
     watch: {
-      ignored: [
-        "**/src-tauri/**",
-        "**/src-mygo/**",
-        "**/build/**",
-        "**/.mygo/**",
-      ],
+      ignored: ["**/src-mygo/**", "**/build/**", "**/.mygo/**"],
     },
   },
   build: { target: "es2021" },

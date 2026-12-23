@@ -7,7 +7,6 @@
 - `app/src/` 存放 TypeScript 前端代码。
 - `app/` 存放完整的应用及其前端依赖、配置和脚本。
 - 根目录的 `go.mod` 管理全部 Go 代码，pnpm workspace 管理前端依赖。
-- `karamas_core/` 和 `app/src-tauri/` 是 Rust 版源码，供对照行为，不参与构建和检查，不要修改。
 
 ## 开发约定
 

@@ -6,8 +6,9 @@ dist/
 coverage/
 *.tsbuildinfo
 
-# Rust 构建产物
+# Rust 版留在本地的构建产物
 target/
+app/src-tauri/
 
 # 编辑器和系统本地文件
 .idea/
@@ -21,28 +22,13 @@ target/
 !.env.example
 .vscode
 
-# Tauri 自动生成的配置 schema
-app/src-tauri/gen/schemas/
-
-# Android 本地配置、缓存和构建产物
+# Android 构建缓存
 .gradle/
 .kotlin/
 .cxx/
 .externalNativeBuild/
-app/src-tauri/gen/android/**/build/
-app/src-tauri/gen/android/local.properties
-app/src-tauri/gen/android/tauri.settings.gradle
-app/src-tauri/gen/android/app/tauri.build.gradle.kts
-app/src-tauri/gen/android/app/tauri.properties
-app/src-tauri/gen/android/app/src/main/jniLibs/
-app/src-tauri/gen/android/app/src/main/assets/tauri.conf.json
-app/src-tauri/gen/android/app/src/main/java/**/generated/
-app/src-tauri/gen/android/.tauri/
 
-# Apple 平台缓存、依赖和个人配置
-app/src-tauri/gen/apple/build/
-app/src-tauri/gen/apple/DerivedData/
-app/src-tauri/gen/apple/Pods/
+# Xcode 个人配置
 **/xcuserdata/
 
 # 本地签名文件
