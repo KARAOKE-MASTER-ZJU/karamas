@@ -5,22 +5,13 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-  # 发布流程用同一套检查，传入要发布的 tag。
-  workflow_call:
-    inputs:
-      ref:
-        description: 要检查的 tag
-        required: true
-        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ inputs.ref || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
-
-# tag 能读取 main 上的缓存。发布前的检查与 main 相同，可以直接复用。
 
 jobs:
   frontend:
@@ -31,7 +22,6 @@ jobs:
       - name: 检出源码
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: 安装 Node.js
@@ -72,7 +62,6 @@ jobs:
       - name: 检出源码
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: 安装 Go
@@ -92,8 +81,6 @@ jobs:
 
   android:
     name: Android arm64 打包检查
-    # 发布流程会打包全部架构，不重复检查。
-    if: ${{ !inputs.ref }}
     uses: ./.github/workflows/android.yml
     with:
       abi: arm64-v8a

@@ -6,7 +6,7 @@
 
 先在 [`CHANGELOG.md`](../CHANGELOG.md) 的 `[Unreleased]` 下写好本版本的更新记录，再运行 `pnpm version:set 0.2.0` 更新 `app/package.json` 中的应用版本。命令会在 `[Unreleased]` 下加上 `[0.2.0]` 标题，已有该标题时不再添加；`[Unreleased]` 下没有记录时报错，不改动任何文件。
 
-发布 tag 使用 `v<版本号>`。发布工作流从 `CHANGELOG.md` 读取对应版本的记录，作为 Release 说明和应用内的更新说明，缺少时发布失败。
+发布 tag 使用 `v<版本号>`。发布流程不运行测试，推送 tag 前先确认 `main` 上该提交的 CI 已通过。发布工作流从 `CHANGELOG.md` 读取对应版本的记录，作为 Release 说明和应用内的更新说明，缺少时发布失败。
 
 ## 发布 Secrets
 

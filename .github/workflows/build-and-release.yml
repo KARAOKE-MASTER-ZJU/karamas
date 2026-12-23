@@ -24,6 +24,7 @@ defaults:
 env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
+# 发布流程不运行测试，推送 tag 前先确认 main 上的 CI 已通过。
 # 桌面打包不使用缓存：编译参数与 CI 的检查不同，用不上 main 的编译结果。
 
 jobs:
@@ -72,13 +73,6 @@ jobs:
           path: ${{ runner.temp }}/release-notes.md
           if-no-files-found: error
           retention-days: 14
-
-  checks:
-    name: 检查
-    needs: prepare
-    uses: ./.github/workflows/ci.yml
-    with:
-      ref: refs/tags/${{ inputs.tag || github.ref_name }}
 
   desktop:
     name: 桌面发布包（${{ matrix.name }}）
@@ -229,7 +223,7 @@ jobs:
 
   publish:
     name: 发布 Release
-    needs: [checks, desktop, android]
+    needs: [desktop, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
