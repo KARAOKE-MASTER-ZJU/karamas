@@ -73,8 +73,8 @@ GitHub Release 发布后，`cnb` 任务会同步到 `KARAOKE-MASTER-ZJU/karamas`
 
 应用依次读取 CNB 和 GitHub 最新 Release 中的更新清单，地址写在 `updateFeeds` 中：
 
-- 桌面：[`app/src-mygo/updater_desktop.go`](../app/src-mygo/updater_desktop.go)，读取 `update-<系统>-<架构>.json`，更新包从清单所在的目录下载。
-- Android：[`app/src-mygo/updater_android.go`](../app/src-mygo/updater_android.go)，读取 `android-update.json`，安装包地址必须使用 HTTPS。
+- 桌面：[`app/src-mygo/updater/updater_desktop.go`](../app/src-mygo/updater/updater_desktop.go)，读取 `update-<系统>-<架构>.json`，更新包从清单所在的目录下载。
+- Android：[`app/src-mygo/updater/updater_android.go`](../app/src-mygo/updater/updater_android.go)，读取 `android-update.json`，安装包地址必须使用 HTTPS。
 
 测试桌面更新时，生成一对测试密钥，把 `updateFeeds` 改为本机地址（例如 `http://127.0.0.1:8000/`），再用测试密钥构建新旧两个版本：
 

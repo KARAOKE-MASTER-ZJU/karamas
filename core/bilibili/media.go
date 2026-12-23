@@ -1,5 +1,5 @@
-// Package bilibili 访问 B 站接口：视频信息、清晰度、取源、扫码登录和投屏设备。
-// 投屏控制在 core/cast/bilibili。
+// Package bilibili 访问 B 站接口：视频信息、清晰度、取源和扫码登录。
+// 小电视的设备列表和投屏控制在 core/cast/bilibili。
 package bilibili
 
 import (
