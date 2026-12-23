@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+## [0.11.1]
+
+### 升级提示
+
+- v0.12.0 的应用框架将由 Tauri 更换为 MyGO，桌面版无法在应用内更新到该版本。发布后请从 https://cnb.cool/KARAOKE-MASTER-ZJU/karamas/-/releases/latest 或 https://github.com/KARAOKE-MASTER-ZJU/karamas/releases/latest 下载安装，Windows 和 Linux 需先卸载旧版。
+- Android 版仍可在应用内更新到 v0.12.0，更新后需重新登录哔哩哔哩。
+- 更新到 v0.12.0 后，房间和播放偏好等设置会恢复默认。
+- v0.12.0 不再支持 32 位 Windows、Android 7 和 32 位 x86 Android 设备；Linux 需使用 Debian 13、Ubuntu 24.04 或更高版本。
+
+### 修复
+
+- 修复 DLNA 设备断开闲置连接后，下一次播放、暂停等操作可能失败的问题。
+
 ## [0.11.0]
 
 ### 新增
