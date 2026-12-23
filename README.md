@@ -24,12 +24,14 @@ _投屏页预览_
 
 前往 [GitHub Releases](https://github.com/KARAOKE-MASTER-ZJU/karamas/releases/latest)，选择对应系统和处理器的安装包。国内下载较慢时，可使用 [CNB 镜像](https://cnb.cool/KARAOKE-MASTER-ZJU/karamas/-/releases/latest)。
 
-| 平台               | 安装包 | 如何选择                                                                   |
-| ------------------ | ------ | -------------------------------------------------------------------------- |
-| Windows 10 及以上  | `.exe` | 常见 Intel / AMD 电脑选 `amd64`；ARM 电脑选 `arm64`                        |
-| macOS 13 及以上    | `.dmg` | Apple 芯片选 `arm64`；Intel 芯片选 `amd64`                                 |
-| Linux              | `.deb` | 适用于 Debian 13、Ubuntu 24.04 及更高版本；按处理器选择 `amd64` 或 `arm64` |
-| Android 8.0 及以上 | `.apk` | 常见手机选 `android-arm64-v8a`；其他架构可选 `armeabi-v7a` 或 `x86_64`     |
+当前正式版 v0.11.1 为 Rust 版，下表适用于该版本。从 v0.12.0 起改用 Go 和 MyGO，安装包名称和系统要求会有变化。
+
+| 平台               | 安装包 | 如何选择                                                                                     |
+| ------------------ | ------ | -------------------------------------------------------------------------------------------- |
+| Windows            | `.exe` | 常见 Intel / AMD 电脑选 `windows_x64`；ARM 电脑选 `windows_arm64`；32 位系统选 `windows_x86` |
+| macOS              | `.dmg` | Apple 芯片选 `darwin_aarch64`；Intel 芯片选 `darwin_x64`                                     |
+| Linux              | `.deb` | 适用于 Debian、Ubuntu 等系统；按处理器选择 `linux_amd64` 或 `linux_arm64`                    |
+| Android 7.0 及以上 | `.apk` | 常见手机选 `android-arm64-v8a`；其他架构可选 `armeabi-v7a`、`x86` 或 `x86_64`                |
 
 ## 开始使用
 
