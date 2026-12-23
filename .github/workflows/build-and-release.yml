@@ -24,7 +24,7 @@ defaults:
 env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
-# 不使用任何缓存（Go、pnpm、Gradle），原因见 ci.yml。
+# 桌面打包不使用缓存，原因见 ci.yml。
 
 jobs:
   # 版本号不一致或缺少当前版本的更新日志时，在开始构建前失败。
@@ -224,6 +224,7 @@ jobs:
       ref: refs/tags/${{ inputs.tag || github.ref_name }}
       abi: ${{ matrix.abi }}
       arch: ${{ matrix.arch }}
+      release: true
     secrets: inherit
 
   publish:

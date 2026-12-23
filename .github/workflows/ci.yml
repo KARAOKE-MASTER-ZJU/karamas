@@ -93,41 +93,11 @@ jobs:
         run: go test -race ./...
 
   android:
-    name: Android arm64 编译检查
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      NDK_VERSION: "30.0.16248370"
-    steps:
-      - name: 检出源码
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-
-      - name: 安装 SDK 工具所需的 JDK
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: 安装 Android NDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: ndk;${{ env.NDK_VERSION }}
-          log-accepted-android-sdk-licenses: false
-
-      - name: 安装 Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: ${{ !inputs.ref }}
-
-      - name: 检查 Android 目标的 Go 代码
-        env:
-          GOOS: android
-          GOARCH: arm64
-          CGO_ENABLED: "1"
-        run: |
-          export CC="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
-          go vet ./...
+    name: Android arm64 打包检查
+    # 发布流程会打包全部架构，不重复检查。
+    if: ${{ !inputs.ref }}
+    uses: ./.github/workflows/android.yml
+    with:
+      abi: arm64-v8a
+      arch: arm64
+      release: false

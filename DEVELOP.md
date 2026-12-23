@@ -117,4 +117,9 @@ pnpm mygo build -platform android/arm64
 
 原生代码位于 `app/src-mygo/android/kotlin/`，权限和服务在同目录上一级的 `mygo-plugin.json` 中声明。Gradle 工程由 MyGO 生成到 `app/.mygo/android/`，每次构建都会覆盖，不要在其中修改。
 
-只检查 Android 目标的 Go 代码时，用 NDK 的编译器运行 `go vet`，命令见 [CI](.github/workflows/ci.yml) 的 `android` 任务。
+只检查 Android 目标的 Go 代码时，用 NDK 的编译器运行 `go vet`：
+
+```sh
+CC="$ANDROID_HOME/ndk/<NDK 版本>/toolchains/llvm/prebuilt/<系统>-x86_64/bin/aarch64-linux-android26-clang" \
+  GOOS=android GOARCH=arm64 CGO_ENABLED=1 go vet ./...
+```

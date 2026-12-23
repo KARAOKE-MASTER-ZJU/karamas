@@ -1,12 +1,12 @@
-name: Android 发布包
+name: Android 安装包
 
-# 构建单个架构的签名 APK，上传到 Artifacts。
+# 构建单个架构的 APK。发布时使用正式签名并上传到 Artifacts，CI 只检查能否打包。
 on:
   workflow_call:
     inputs:
       ref:
-        description: 要构建的 tag
-        required: true
+        description: 要构建的 tag，默认使用触发工作流的提交
+        required: false
         type: string
       abi:
         description: APK 的原生库架构，例如 arm64-v8a
@@ -16,6 +16,10 @@ on:
         description: 对应的 Go 架构，例如 arm64
         required: true
         type: string
+      release:
+        description: 使用发布密钥签名，并上传 APK
+        required: true
+        type: boolean
 
 permissions:
   contents: read
@@ -23,8 +27,6 @@ permissions:
 defaults:
   run:
     shell: bash
-
-# 不使用任何缓存（Go、pnpm、Gradle），原因见 ci.yml。
 
 jobs:
   build:
@@ -34,8 +36,10 @@ jobs:
     env:
       NDK_VERSION: "30.0.16248370"
       BUILD_TOOLS_VERSION: "36.0.0"
+      RELEASE: ${{ inputs.release }}
     steps:
       - name: 检查 Android 签名配置
+        if: inputs.release
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -78,6 +82,16 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          cache: gradle
+          cache-path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          # Gradle 工程由 MyGO 生成，依赖随 MyGO 版本和原生插件的声明变化。
+          cache-dependency-path: |
+            go.mod
+            app/src-mygo/android/mygo-plugin.json
+          # 只由 main 的检查写入。发布和 PR 能读取，但它们存下的缓存其他运行读不到。
+          cache-read-only: ${{ inputs.release || github.ref != 'refs/heads/main' }}
 
       # runner 共用出口 IP，几个 Android 任务同时直连 Maven Central 会被限流（429）。
       - name: Maven Central 改用 Google 镜像
@@ -115,7 +129,7 @@ jobs:
           packages: platforms;android-36 build-tools;${{ env.BUILD_TOOLS_VERSION }} ndk;${{ env.NDK_VERSION }}
           log-accepted-android-sdk-licenses: false
 
-      - name: 构建并签名 APK
+      - name: 构建 APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KARAMAS_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -123,9 +137,12 @@ jobs:
           MYGO_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
-          export KARAMAS_ANDROID_KEYSTORE="$RUNNER_TEMP/karamas-release.jks"
-          trap 'rm -f "$KARAMAS_ANDROID_KEYSTORE"' EXIT
-          (umask 077; printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KARAMAS_ANDROID_KEYSTORE")
+          # 没有发布密钥时，MyGO 使用调试密钥签名。
+          if [[ "$RELEASE" == true ]]; then
+            export KARAMAS_ANDROID_KEYSTORE="$RUNNER_TEMP/karamas-release.jks"
+            trap 'rm -f "$KARAMAS_ANDROID_KEYSTORE"' EXIT
+            (umask 077; printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KARAMAS_ANDROID_KEYSTORE")
+          fi
           pnpm mygo build -platform "android/${{ inputs.arch }}"
           version=$(jq -r .version app/package.json)
           mkdir release
@@ -145,12 +162,13 @@ jobs:
           "$tools/zipalign" -c -P 16 4 "$apk"
           certificate=$("$tools/apksigner" verify --print-certs "$apk")
           echo "$certificate"
-          if grep -q 'CN=Android Debug' <<< "$certificate"; then
+          if [[ "$RELEASE" == true ]] && grep -q 'CN=Android Debug' <<< "$certificate"; then
             echo "::error::APK 使用了调试密钥签名"
             exit 1
           fi
 
       - name: 上传 Android 产物
+        if: inputs.release
         uses: actions/upload-artifact@v7
         with:
           name: release-android-${{ inputs.abi }}
