@@ -87,6 +87,9 @@ func (c call) send(ctx context.Context, at string, timeout time.Duration) (map[s
 		req.Header.Set("User-Agent", "")
 		// 直接写入以保留大小写，部分设备按原样匹配。
 		req.Header["SOAPAction"] = []string{fmt.Sprintf(`"%s#%s"`, c.service, c.action)}
+		// 声明请求可以重复发送：复用的连接在设备回应前断开时，标准库会用新连接重发。
+		// 值为空时不会发给设备。
+		req.Header["Idempotency-Key"] = []string{}
 		resp, err := lan.Client.Do(req)
 		if err != nil {
 			cancel()

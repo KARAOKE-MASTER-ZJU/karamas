@@ -246,6 +246,29 @@ func TestOnlyRejectedEndpointsFallBack(t *testing.T) {
 	}
 }
 
+// 设备会关闭空闲连接，指令正好用上这条连接时不能失败。
+func TestCommandSurvivesDroppedConnection(t *testing.T) {
+	requests := 0
+	serveDevice(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		switch requests {
+		case 1:
+			soapOK(w, "Stop", "")
+		case 2:
+			panic(http.ErrAbortHandler)
+		default:
+			soapOK(w, "Play", "")
+		}
+	})
+	d := renderer(t)
+	if err := d.stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.play(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // 用户取消后不能继续重发或换路径，否则旧命令会晚于新命令到达设备。
 func TestCancelledCommandStopsImmediately(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
