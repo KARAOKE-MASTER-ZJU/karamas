@@ -8,7 +8,7 @@
 
 ```text
 core/
-├── engine/           # 投屏会话，协调歌单、投屏器和媒体服务
+├── engine/           # 主入口，管理投屏会话，协调歌单、投屏器和媒体服务
 ├── playlist/         # 歌单同步、切歌请求和网页遥控连接
 ├── cast/             # 投屏器接口，以及共用的计时、重试和格式回退
 │   ├── dlna/         # DLNA 设备发现与控制
@@ -70,6 +70,18 @@ flowchart TD
 - `model`、`parallel`、`log`、`config` 和 `xmltree` 是基础包，不引用其他核心包。
 
 ## 接入核心
+
+核心的主入口是 `engine.Controller`，定义在 `core/engine/controller.go` 中。`core/` 没有集中导出接口的文件，外壳按功能直接引用各个包：
+
+| 功能                                     | 包              | 主要接口                                                             |
+| ---------------------------------------- | --------------- | -------------------------------------------------------------------- |
+| 启动和停止投屏                           | `engine`        | `NewController`、`Controller`                                        |
+| 播放控制和状态查询                       | `engine`        | `Engine`，通过 `Controller.Current` 获取                             |
+| 搜索 DLNA 设备                           | `cast/dlna`     | `Discover`、`DeviceFromURL`                                          |
+| 查询小电视设备                           | `cast/bilibili` | `Devices`                                                            |
+| 哔哩哔哩扫码登录、小电视清晰度和视频封面 | `bilibili`      | `Login`、`Qualities`、`Cover`                                        |
+| 请求点歌台接口                           | `playlist`      | `Do`                                                                 |
+| DLNA 设备诊断                            | `diagnostics`   | `NewTester`、`DescribeDevice`、`DescribeService`、`Query`、`Latency` |
 
 ### 初始化
 
