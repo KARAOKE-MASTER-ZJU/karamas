@@ -55,7 +55,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
+        os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -73,8 +73,13 @@ jobs:
         if: runner.os == 'Linux'
         run: gofmt -d core app/src-mygo
 
+      # macOS 的专用代码很少，只检查能否编译，不另外占用 macOS 机器。
       - name: 静态检查
-        run: go vet ./...
+        if: runner.os == 'Linux'
+        run: |
+          go vet ./...
+          GOOS=windows go vet ./...
+          GOOS=darwin go vet ./...
 
       - name: 运行测试
         run: go test -race ./...
