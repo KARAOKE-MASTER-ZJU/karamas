@@ -72,10 +72,12 @@ internal class PlaybackPresentation {
             dialog.window?.let {
                 WindowCompat.getInsetsController(it, it.decorView).hide(WindowInsetsCompat.Type.systemBars())
             }
-            previous?.dialog?.dismiss()
         } catch (error: Exception) {
             close()
             throw error
+        } finally {
+            // 画面已离开旧屏，切换失败时也要收起，否则旧屏一直黑着。
+            previous?.dialog?.dismiss()
         }
     }
 
