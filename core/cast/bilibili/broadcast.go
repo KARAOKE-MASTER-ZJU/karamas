@@ -15,6 +15,7 @@ import (
 	"time"
 	"uuid"
 
+	"karamas/core/cast"
 	"karamas/core/log"
 	"karamas/core/upstream"
 )
@@ -198,7 +199,7 @@ func (c *caster) handleReport(f frame) {
 	}
 	broadcastLogger.Debugf("电视状态回传：cmd=%d，seek_ts=%d，总时长毫秒=%d，aid=%d，cid=%d，bizSessionId=%s",
 		r.command, r.position, r.duration, r.aid, r.cid, r.playback)
-	p.timeline.Report(position, total, playing)
+	p.correct(func(t *cast.Timeline) { t.Report(position, total, playing) })
 }
 
 func (c *caster) setHeaders(h http.Header) {

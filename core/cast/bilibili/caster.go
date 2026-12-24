@@ -57,8 +57,18 @@ var commandNames = map[command]string{
 type playback struct {
 	id       string
 	aid, cid uint64
-	// timeline 由 caster.mu 保护。
+	// timeline 和 fallback 由 caster.mu 保护。
 	timeline cast.Timeline
+	// fallback 暂停、继续或定位等待响应时，不计这条命令的计时；命令失败后换回它。
+	fallback *cast.Timeline
+}
+
+// correct 按设备的确认和回传更新计时，命令失败后换回的计时也要更新。
+func (p *playback) correct(update func(*cast.Timeline)) {
+	update(&p.timeline)
+	if p.fallback != nil {
+		update(p.fallback)
+	}
 }
 
 type caster struct {
@@ -124,36 +134,53 @@ func (c *caster) PlaySong(ctx context.Context, song string) error {
 		if err != nil {
 			c.active = nil
 		} else {
-			p.timeline.Confirm(part.Duration)
+			p.correct(func(t *cast.Timeline) { t.Confirm(part.Duration) })
 		}
 	}
 	return err
 }
 
 func (c *caster) Resume(ctx context.Context) error {
-	c.update(nil, new(true))
-	return c.control(ctx, cmdResume, 0, nil)
+	return c.transport(ctx, cmdResume, nil, new(true))
 }
 
 func (c *caster) Pause(ctx context.Context) error {
-	c.update(nil, new(false))
-	return c.control(ctx, cmdPause, 0, nil)
+	return c.transport(ctx, cmdPause, nil, new(false))
 }
 
 func (c *caster) Stop(ctx context.Context) error { return c.control(ctx, cmdStop, 0, nil) }
 
 func (c *caster) Seek(ctx context.Context, seconds int) error {
-	c.update(&seconds, nil)
-	return c.control(ctx, cmdSeek, seconds, nil)
+	return c.transport(ctx, cmdSeek, &seconds, nil)
 }
 
-// update 发出命令前先改本地状态，界面不等设备响应；之后以设备回传为准。
-func (c *caster) update(position *int, playing *bool) {
+// transport 发出命令前先改本地状态，界面不等设备响应；命令失败时恢复，之后以设备回传为准。
+// 调用方保证这类命令依次执行。
+func (c *caster) transport(ctx context.Context, cmd command, position *int, playing *bool) error {
+	seek := 0
+	if position != nil {
+		seek = *position
+	}
+	c.mu.Lock()
+	p := c.active
+	if p == nil {
+		c.mu.Unlock()
+		return c.send(ctx, cmd, nil, seek, nil)
+	}
+	fallback := new(p.timeline)
+	p.fallback = fallback
+	p.timeline.Update(position, playing)
+	c.mu.Unlock()
+
+	err := c.send(ctx, cmd, p, seek, nil)
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.active != nil {
-		c.active.timeline.Update(position, playing)
+	if err != nil {
+		p.timeline = *fallback
 	}
+	p.fallback = nil
+	return err
 }
 
 func (c *caster) Snapshot() (cast.Snapshot, bool) {
