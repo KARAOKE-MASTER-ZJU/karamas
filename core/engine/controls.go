@@ -253,18 +253,49 @@ func (e *Engine) SetQuality(ctx context.Context, quality model.Quality) error {
 
 // SetChoice 同时切换清晰度和取源方式，返回生效后的选项。
 func (e *Engine) SetChoice(ctx context.Context, choice model.Choice) (model.Choice, error) {
-	ctx, cancel := e.command(ctx)
-	defer cancel()
-	if err := e.caster.SetChoice(ctx, choice); err != nil {
-		return model.Choice{}, err
-	}
-	quality, hasQuality := e.caster.Quality()
-	format, hasFormat := e.caster.Format()
-	if !hasQuality || !hasFormat {
+	if _, ok := e.mode(); !ok {
 		return model.Choice{}, cast.ErrUnsupported
 	}
+	ctx, cancel := e.command(ctx)
+	defer cancel()
+	if err := e.applyChoice(ctx, choice); err != nil {
+		return model.Choice{}, err
+	}
 	e.notify()
-	return model.Choice{Quality: quality, Format: format}, nil
+	if actual, ok := e.choice(); ok {
+		return actual, nil
+	}
+	// 新选择的加载被换歌等操作接管，还不知道实际的清晰度。
+	return choice, nil
+}
+
+func (e *Engine) applyChoice(ctx context.Context, choice model.Choice) (err error) {
+	e.gate.Lock()
+	actual, _ := e.choice()
+	restore := e.caster.SetChoice(choice)
+	defer func() {
+		if err != nil {
+			restore()
+		}
+	}()
+	if song := e.gate.Song(); song != nil && !e.gate.Confirmed(song.URL) {
+		// 还没有起播成功，不等原来的那一档，直接用新的选择重新起播。
+		url, token, _ := e.gate.BeginRecast()
+		_, err = e.runPlayback(url, token, true)
+		return err
+	}
+	e.gate.Unlock()
+	if actual == choice {
+		return nil
+	}
+	return e.caster.ApplyChoice(ctx)
+}
+
+// choice 返回当前歌曲实际使用的清晰度和取源方式，尚未取源时 ok 为 false。
+func (e *Engine) choice() (choice model.Choice, ok bool) {
+	quality, hasQuality := e.caster.Quality()
+	format, hasFormat := e.caster.Format()
+	return model.Choice{Quality: quality, Format: format}, hasQuality && hasFormat
 }
 
 // mode 返回当前投屏方式的播放模式；小电视自行取源，ok 为 false。

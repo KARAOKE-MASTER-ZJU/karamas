@@ -82,7 +82,11 @@ type Caster interface {
 
 	// SetQuality 小电视按协议切换 qn；DLNA 和本机播放使用 SetChoice。
 	SetQuality(ctx context.Context, quality model.Quality) error
-	SetChoice(ctx context.Context, choice model.Choice) error
+	// SetChoice 只保存清晰度和取源方式，供之后加载媒体时使用，加载完成前 Quality 和 Format 返回这次选择。
+	// 加载失败时调用 restore 恢复原来的选择。
+	SetChoice(choice model.Choice) (restore func())
+	// ApplyChoice 从当前位置重新加载正在播放的歌曲，使保存的选择生效。
+	ApplyChoice(ctx context.Context) error
 	Quality() (model.Quality, bool)
 	// Format 返回当前歌曲实际使用的取源方式。
 	Format() (model.Format, bool)
@@ -104,6 +108,7 @@ func (Unsupported) SetAudioDelay(context.Context, int) error        { return Err
 func (Unsupported) SetDanmaku(context.Context, bool) error          { return ErrUnsupported }
 func (Unsupported) Danmaku() (on, ok bool)                          { return false, false }
 func (Unsupported) SetQuality(context.Context, model.Quality) error { return ErrUnsupported }
-func (Unsupported) SetChoice(context.Context, model.Choice) error   { return ErrUnsupported }
+func (Unsupported) SetChoice(model.Choice) (restore func())         { return func() {} }
+func (Unsupported) ApplyChoice(context.Context) error               { return ErrUnsupported }
 func (Unsupported) Quality() (model.Quality, bool)                  { return 0, false }
 func (Unsupported) Format() (model.Format, bool)                    { return "", false }

@@ -207,7 +207,10 @@ func (c *Caster) load(ctx context.Context, song string, position int, playing bo
 			return &cast.RejectedError{Format: current.Choice().Format, Err: err}
 		}
 		c.mu.Lock()
-		c.actual = new(current.Choice())
+		// 加载期间又改选时，保留新的选择。
+		if c.preferred == preferred {
+			c.actual = new(current.Choice())
+		}
 		c.mu.Unlock()
 		return nil
 	})
@@ -378,15 +381,28 @@ func (c *Caster) SetAudioDelay(ctx context.Context, milliseconds int) error {
 	return nil
 }
 
-// SetChoice 保存偏好，正在播放时从当前位置重新加载；加载失败时恢复原偏好。
-func (c *Caster) SetChoice(ctx context.Context, choice model.Choice) error {
+func (c *Caster) SetChoice(choice model.Choice) (restore func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	previous, actual := c.preferred, c.actual
+	c.preferred, c.actual = choice, &choice
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		// 等待加载期间又改选时，以后来的选择为准。
+		if c.preferred == choice {
+			c.preferred, c.actual = previous, actual
+		}
+	}
+}
+
+// ApplyChoice 重新加载时保持原来的播放或暂停状态。
+func (c *Caster) ApplyChoice(ctx context.Context) error {
 	if err := c.control.Lock(ctx); err != nil {
 		return err
 	}
 	defer c.control.Unlock()
 	c.mu.Lock()
-	previous := c.preferred
-	c.preferred = choice
 	song, position, playing := c.song, 0, false
 	if at := c.fresh(); at != nil {
 		position, playing = int(at.Current), at.playing()
@@ -395,13 +411,7 @@ func (c *Caster) SetChoice(ctx context.Context, choice model.Choice) error {
 	if song == "" {
 		return nil
 	}
-	if err := c.load(ctx, song, position, playing); err != nil {
-		c.mu.Lock()
-		c.preferred = previous
-		c.mu.Unlock()
-		return err
-	}
-	return nil
+	return c.load(ctx, song, position, playing)
 }
 
 func (c *Caster) Quality() (model.Quality, bool) {

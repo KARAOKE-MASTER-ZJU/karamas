@@ -39,7 +39,8 @@ type caster struct {
 	// loaded 设备正在使用的媒体会话，直连上游的单个文件没有会话。
 	loaded *session.Session
 	live   bool
-	// preferred 用户选择的清晰度和取源方式；actual 当前歌曲实际使用的组合，尚未取源时为 nil。
+	// preferred 用户选择的清晰度和取源方式；actual 当前歌曲实际使用的组合，尚未取源时为 nil，
+	// 改选后到加载完成前是新的选择。
 	preferred model.Choice
 	actual    *model.Choice
 }
@@ -256,7 +257,10 @@ func (l *load) send(ctx context.Context, current *session.Session, media *source
 		}
 	}
 	l.mu.Lock()
-	l.actual = &media.choice
+	// 加载期间又改选时，保留新的选择。
+	if l.preferred == current.Preferred {
+		l.actual = &media.choice
+	}
 	l.playback.start(media.uri, l.position)
 	l.mu.Unlock()
 	return nil
@@ -464,27 +468,30 @@ func (c *caster) currentSong() string {
 	return c.song
 }
 
-// SetChoice 保存偏好并按可用档位重新加载当前歌曲；临时回退不覆盖偏好。
-func (c *caster) SetChoice(ctx context.Context, choice model.Choice) error {
+// SetChoice 保存偏好；加载时的临时回退不覆盖偏好。
+func (c *caster) SetChoice(choice model.Choice) (restore func()) {
 	c.mu.Lock()
-	previous, actual, song := c.preferred, c.actual, c.song
-	c.preferred = choice
-	c.mu.Unlock()
-	if previous == choice && actual != nil && *actual == choice {
-		return nil
-	}
+	defer c.mu.Unlock()
+	previous, actual := c.preferred, c.actual
+	c.preferred, c.actual = choice, &choice
 	logger.Infof("切换 DLNA 清晰度偏好: %v -> %v", previous, choice)
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		// 等待加载期间又改选时，以后来的选择为准。
+		if c.preferred == choice {
+			c.preferred, c.actual = previous, actual
+		}
+	}
+}
+
+func (c *caster) ApplyChoice(ctx context.Context) error {
+	song := c.currentSong()
 	if song == "" {
 		return nil
 	}
 	at, _ := c.Snapshot()
-	if err := c.reload(ctx, song, at.Progress.Current, "清晰度切换"); err != nil {
-		c.mu.Lock()
-		c.preferred = previous
-		c.mu.Unlock()
-		return err
-	}
-	return nil
+	return c.reload(ctx, song, at.Progress.Current, "清晰度切换")
 }
 
 func (c *caster) Quality() (model.Quality, bool) {

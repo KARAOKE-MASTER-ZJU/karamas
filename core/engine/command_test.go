@@ -25,7 +25,7 @@ func (pageCaster) SetAudioDelay(ctx context.Context, _ int) error        { retur
 func (pageCaster) AudioDelay() (int, bool)                               { return 0, true }
 func (pageCaster) SetDanmaku(ctx context.Context, _ bool) error          { return ctx.Err() }
 func (pageCaster) SetQuality(ctx context.Context, _ model.Quality) error { return ctx.Err() }
-func (pageCaster) SetChoice(ctx context.Context, _ model.Choice) error   { return ctx.Err() }
+func (pageCaster) ApplyChoice(ctx context.Context) error                 { return ctx.Err() }
 func (pageCaster) Quality() (model.Quality, bool)                        { return model.P720, true }
 func (pageCaster) Format() (model.Format, bool)                          { return model.MP4, true }
 
@@ -62,7 +62,7 @@ func TestCommandsOutliveCallingPage(t *testing.T) {
 		{"弹幕", func() error { _, err := e.SetDanmaku(page, true); return err }},
 		{"协议清晰度", func() error { return e.SetQuality(page, model.P720) }},
 		{"清晰度", func() error {
-			_, err := e.SetChoice(page, model.Choice{Quality: model.P720, Format: model.MP4})
+			_, err := e.SetChoice(page, model.Choice{Quality: model.P1080, Format: model.MP4})
 			return err
 		}},
 		{"分 P", func() error {
