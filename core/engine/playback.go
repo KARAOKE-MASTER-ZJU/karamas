@@ -112,6 +112,13 @@ func (e *Engine) beginPlayback(token uint64) (ctx context.Context, finish func()
 	}
 }
 
+// starting 报告是否正在起播当前歌曲，不含停止投屏后即将作废的任务。调用时持有 Gate 的锁。
+func (e *Engine) starting() bool {
+	e.activeMu.Lock()
+	defer e.activeMu.Unlock()
+	return e.active != nil && e.active.token == e.gate.Revision()
+}
+
 // cancelPlayback 取消在途的起播。
 func (e *Engine) cancelPlayback() {
 	e.activeMu.Lock()

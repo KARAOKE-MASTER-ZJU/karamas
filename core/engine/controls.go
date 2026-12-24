@@ -278,6 +278,11 @@ func (e *Engine) applyChoice(ctx context.Context, choice model.Choice) (err erro
 			restore()
 		}
 	}()
+	if e.gate.Halted() && !e.starting() {
+		// 停止投屏后只保存选择，重新投屏或换歌时使用；已经在重新投屏时仍要按新的选择起播。
+		e.gate.Unlock()
+		return nil
+	}
 	if song := e.gate.Song(); song != nil && !e.gate.Confirmed(song.URL) {
 		// 还没有起播成功，不等原来的那一档，直接用新的选择重新起播。
 		url, token, _ := e.gate.BeginRecast()
