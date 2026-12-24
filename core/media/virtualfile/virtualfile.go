@@ -30,8 +30,9 @@ type SeekPoint struct {
 
 // Source 一个上游文件。
 type Source struct {
-	URL  string
-	Size int64
+	URL     string
+	Size    int64
+	Referer string
 }
 
 // File 由内存中的文件头和上游数据段组成的文件。

@@ -8,8 +8,8 @@ import (
 )
 
 // Duration 读取远端普通 MP4 的时长。只下载定位 mvhd 所需的数据，元数据在文件末尾时也能找到。
-func Duration(ctx context.Context, url string) (time.Duration, error) {
-	src, err := openSource(ctx, url)
+func Duration(ctx context.Context, url, referer string) (time.Duration, error) {
+	src, err := openSource(ctx, url, referer)
 	if err != nil {
 		return 0, err
 	}

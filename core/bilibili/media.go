@@ -218,7 +218,7 @@ func selectURL(ctx context.Context, t *track) (string, error) {
 	err := errors.New("没有有效的媒体地址")
 	for _, address := range t.urls() {
 		// 读取第一个字节，确认地址有效并支持 Range。
-		if _, _, err = upstream.FetchSized(ctx, address, upstream.Range{End: 1}); err == nil {
+		if _, _, err = upstream.FetchSized(ctx, address, upstream.Range{End: 1}, upstream.Referer(address)); err == nil {
 			return address, nil
 		}
 		if ctx.Err() != nil {

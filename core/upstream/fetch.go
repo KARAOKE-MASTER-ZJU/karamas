@@ -101,24 +101,24 @@ func (r Range) ContentRange(total int64) string {
 const maxRangeBytes = 16 << 20
 
 // FetchRange 严格读取指定范围，拒绝忽略 Range、文件大小不一致和不完整的响应。
-func FetchRange(ctx context.Context, rawURL string, r Range, total int64) ([]byte, error) {
-	return fetchRange(ctx, rawURL, r, total, Referer(rawURL), false)
+func FetchRange(ctx context.Context, rawURL string, r Range, total int64, referer string) ([]byte, error) {
+	return fetchRange(ctx, rawURL, r, total, referer, false)
 }
 
-// FetchSegmentRange 与 FetchRange 相同，但使用指定的 Referer，并兼容只提供完整分片的 HLS 服务：
+// FetchSegmentRange 与 FetchRange 相同，但兼容只提供完整分片的 HLS 服务：
 // 上游返回 200 且长度与 total 一致时，从完整响应中截取所需范围。
 func FetchSegmentRange(ctx context.Context, rawURL string, r Range, total int64, referer string) ([]byte, error) {
 	return fetchRange(ctx, rawURL, r, total, referer, true)
 }
 
 // FetchSized 读取长度未知的文件的指定范围，同时返回文件总长；范围超出文件时只读到末尾。
-func FetchSized(ctx context.Context, rawURL string, r Range) (data []byte, total int64, err error) {
+func FetchSized(ctx context.Context, rawURL string, r Range, referer string) (data []byte, total int64, err error) {
 	if r.Start < 0 || r.Len() <= 0 || r.Len() > maxRangeBytes {
 		return nil, 0, Invalid("读取范围无效：%d-%d", r.Start, r.End)
 	}
 	ctx, cancel := context.WithTimeout(ctx, rangeTimeout)
 	defer cancel()
-	resp, err := requestRange(ctx, rawURL, r, Referer(rawURL))
+	resp, err := requestRange(ctx, rawURL, r, referer)
 	if err != nil {
 		return nil, 0, err
 	}

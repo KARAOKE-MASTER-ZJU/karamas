@@ -33,7 +33,7 @@ func newSource(ctx context.Context, track *Track, delay int) (*Source, *mp4.Inde
 		if index, err = mp4.ParseIndex(s.index, track.Index.Start, s.Size); err != nil || delay == 0 {
 			return err
 		}
-		initialization, err := upstream.FetchRange(ctx, url, track.Init, s.Size)
+		initialization, err := upstream.FetchRange(ctx, url, track.Init, s.Size, upstream.Referer(url))
 		if err != nil {
 			return err
 		}
@@ -63,7 +63,7 @@ func (s *Source) Read(ctx context.Context, r upstream.Range) (data []byte, err e
 				return upstream.Invalid("重新取源后的 HLS 索引已变化，请重新播放")
 			}
 		}
-		if data, err = upstream.FetchRange(ctx, url, r, s.Size); err != nil || s.delay == nil {
+		if data, err = upstream.FetchRange(ctx, url, r, s.Size, upstream.Referer(url)); err != nil || s.delay == nil {
 			return err
 		}
 		return s.delay.apply(ctx, url, s.Size, r, data)

@@ -70,7 +70,7 @@ type Song struct {
 	streams map[context.Context]context.CancelFunc
 }
 
-// New 创建歌曲缓存。segmentReferer 非空时表示来源是 HLS 分片：使用该 Referer，并兼容只提供完整分片的服务。
+// New 创建歌曲缓存。segmentReferer 非空时表示来源是 HLS 分片：各分片统一使用该 Referer，并兼容只提供完整分片的服务。
 func New(sources []virtualfile.Source, segmentReferer string) (*Song, error) {
 	return newSong(sources, segmentReferer, blockBytes, Capacity/blockBytes)
 }
@@ -278,7 +278,7 @@ func (s *Song) fetch(ctx context.Context, k key, slot int64) error {
 	if s.referer != "" {
 		data, err = upstream.FetchSegmentRange(ctx, source.URL, r, source.Size, s.referer)
 	} else {
-		data, err = upstream.FetchRange(ctx, source.URL, r, source.Size)
+		data, err = upstream.FetchRange(ctx, source.URL, r, source.Size, source.Referer)
 	}
 	if err != nil {
 		return err

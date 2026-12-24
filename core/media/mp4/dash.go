@@ -21,12 +21,12 @@ const (
 var logger = log.New("DLNA1080")
 
 // openSource 用一次 Range 请求同时取得文件长度和开头的数据。
-func openSource(ctx context.Context, url string) (*source, error) {
-	data, total, err := upstream.FetchSized(ctx, url, upstream.Range{End: sourcePrefix})
+func openSource(ctx context.Context, url, referer string) (*source, error) {
+	data, total, err := upstream.FetchSized(ctx, url, upstream.Range{End: sourcePrefix}, referer)
 	if err != nil {
 		return nil, err
 	}
-	return &source{url: url, total: total, data: data}, nil
+	return &source{url: url, referer: referer, total: total, data: data}, nil
 }
 
 // metadata 读取一个元数据 box 的全部内容。
@@ -46,7 +46,7 @@ type trackMetadata struct {
 
 func loadTrack(ctx context.Context, url, name string) (*trackMetadata, error) {
 	started := time.Now()
-	src, err := openSource(ctx, url)
+	src, err := openSource(ctx, url, upstream.Referer(url))
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +133,10 @@ func PrepareDASH(ctx context.Context, videoURL, audioURL string, audioDelay int)
 			}
 		}
 	}
-	file, err := b.finish([]virtualfile.Source{{URL: videoURL, Size: video.total}, {URL: audioURL, Size: audio.total}})
+	file, err := b.finish([]virtualfile.Source{
+		{URL: videoURL, Size: video.total, Referer: upstream.Referer(videoURL)},
+		{URL: audioURL, Size: audio.total, Referer: upstream.Referer(audioURL)},
+	})
 	if err != nil {
 		return nil, err
 	}

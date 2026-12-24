@@ -49,7 +49,7 @@ const (
 	bilibiliReferer   = "https://www.bilibili.com/"
 )
 
-// Referer 按媒体地址所属站点返回来源页。
+// Referer 返回 B 站或 YouTube 媒体地址的来源页。B 站 CDN 域名不固定，googlevideo.com 以外都视为 B 站，其他网站的媒体须用 Origin。
 func Referer(rawURL string) string {
 	if u, err := url.Parse(rawURL); err == nil {
 		if host := strings.ToLower(u.Hostname()); host == "googlevideo.com" || strings.HasSuffix(host, ".googlevideo.com") {

@@ -133,7 +133,7 @@ func (f *youtubeFormat) checkTail(ctx context.Context) error {
 	if f.Size == 0 {
 		return nil
 	}
-	_, err := upstream.FetchRange(ctx, f.URL, upstream.Range{Start: f.Size - 1, End: f.Size}, f.Size)
+	_, err := upstream.FetchRange(ctx, f.URL, upstream.Range{Start: f.Size - 1, End: f.Size}, f.Size, upstream.Referer(f.URL))
 	if status, ok := errors.AsType[*upstream.StatusError](err); ok && status.Code == http.StatusForbidden {
 		return errRestricted
 	}

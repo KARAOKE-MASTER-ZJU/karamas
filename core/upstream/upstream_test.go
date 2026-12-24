@@ -31,7 +31,7 @@ func TestRedirectPreservesSourceHeadersAndRange(t *testing.T) {
 		io.WriteString(w, "data")
 	}))
 	defer server.Close()
-	data, err := FetchRange(t.Context(), server.URL+"/redirect?token=private", Range{4, 8}, 12)
+	data, err := FetchRange(t.Context(), server.URL+"/redirect?token=private", Range{4, 8}, 12, bilibiliReferer)
 	if err != nil || string(data) != "data" {
 		t.Fatalf("data = %q, err = %v", data, err)
 	}
@@ -71,10 +71,10 @@ func TestWholeResponsesAreAcceptedOnlyForSegments(t *testing.T) {
 	if err != nil || string(data) != "2345" {
 		t.Fatalf("data = %q, err = %v", data, err)
 	}
-	if _, err := FetchRange(t.Context(), server.URL, Range{2, 6}, 10); !errors.Is(err, ErrInvalid) {
+	if _, err := FetchRange(t.Context(), server.URL, Range{2, 6}, 10, bilibiliReferer); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("应拒绝忽略 Range 的响应：%v", err)
 	}
-	if _, err := FetchRange(t.Context(), server.URL+"/short", Range{2, 6}, 10); !errors.Is(err, io.ErrUnexpectedEOF) {
+	if _, err := FetchRange(t.Context(), server.URL+"/short", Range{2, 6}, 10, bilibiliReferer); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("应报告响应不完整：%v", err)
 	}
 }
@@ -82,7 +82,7 @@ func TestWholeResponsesAreAcceptedOnlyForSegments(t *testing.T) {
 func TestRequestErrorsDoNotExposeSignedURLs(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := FetchRange(ctx, "https://upos.bilivideo.com/video?sign=secret", Range{0, 1}, 2)
+	_, err := FetchRange(ctx, "https://upos.bilivideo.com/video?sign=secret", Range{0, 1}, 2, bilibiliReferer)
 	if err == nil || strings.Contains(err.Error(), "secret") || !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}

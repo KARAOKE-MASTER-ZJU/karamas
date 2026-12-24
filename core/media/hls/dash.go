@@ -103,7 +103,7 @@ func trackPlaylist(track *Track, media string, index *mp4.Index) string {
 
 // loadIndex 读取分轨的 sidx 和文件长度。
 func loadIndex(ctx context.Context, track *Track, url string) (data []byte, total int64, err error) {
-	data, total, err = upstream.FetchSized(ctx, url, track.Index)
+	data, total, err = upstream.FetchSized(ctx, url, track.Index, upstream.Referer(url))
 	if err == nil && (int64(len(data)) != track.Index.Len() || track.Init.End > total) {
 		err = upstream.Invalid("媒体索引范围不匹配")
 	}

@@ -60,25 +60,26 @@ func (s *Session) resolveHTTP(ctx context.Context) (Media, error) {
 		s.setChoice(media.Quality, model.HLS)
 		return &stream{source: media, live: true, adjustable: media.AudioDelay}, nil
 	}
-	url := source.URL.String()
+	// 与识别链接时一致，网站可能只接受自己的来源页。
+	url, referer := source.URL.String(), upstream.Origin(source.URL)
 	var media Media
 	format := model.MP4
 	switch source.Container {
 	case sources.FLV:
-		media = &direct{Remote: Remote{URL: url, Referer: upstream.Origin(source.URL)}, player: PlayerFLV, size: source.Size}
+		media = &direct{Remote: Remote{URL: url, Referer: referer}, player: PlayerFLV, size: source.Size}
 	case sources.TS:
 		if !s.allows(model.TS) {
 			return nil, errors.New("单个 TS 文件需要使用 DLNA 媒体反向代理")
 		}
 		format = model.TS
-		media = s.passThrough(url, "")
+		media = s.passThrough(url, referer, "")
 	case sources.MP4:
-		if media, err = s.prepareMP4(ctx, url); err != nil {
+		if media, err = s.prepareMP4(ctx, url, referer); err != nil {
 			return nil, err
 		}
 	default:
-		s.probeDuration(url)
-		media = s.passThrough(url, "")
+		s.probeDuration(url, referer)
+		media = s.passThrough(url, referer, "")
 	}
 	s.setChoice(model.Original, format)
 	return media, nil
@@ -128,7 +129,7 @@ func (s *Session) resolveBilibili(ctx context.Context, video bilibili.Video) (Me
 		}
 		var media Media
 		if source.URL != "" {
-			media, err = s.prepareMP4(ctx, source.URL)
+			media, err = s.prepareMP4(ctx, source.URL, upstream.Referer(source.URL))
 		} else {
 			media, err = s.prepareSplit(ctx, source.VideoURL, source.AudioURL, source.Tracks, source.Choice.Format)
 		}
@@ -177,20 +178,20 @@ func (s *Session) prepareSplit(ctx context.Context, videoURL, audioURL string, p
 }
 
 // prepareMP4 没有声音偏移时直接转发上游文件。
-func (s *Session) prepareMP4(ctx context.Context, url string) (Media, error) {
-	s.probeDuration(url)
+func (s *Session) prepareMP4(ctx context.Context, url, referer string) (Media, error) {
+	s.probeDuration(url, referer)
 	if s.audioDelay == 0 || s.HLSDirect {
-		media := s.passThrough(url, virtualfile.MIMEMP4)
+		media := s.passThrough(url, referer, virtualfile.MIMEMP4)
 		media.adjustable = true
 		return media, nil
 	}
 	return s.prepareFile(ctx, func(ctx context.Context) (*virtualfile.File, error) {
-		return mp4.PrepareProgressive(ctx, url, s.audioDelay)
+		return mp4.PrepareProgressive(ctx, url, referer, s.audioDelay)
 	})
 }
 
-func (s *Session) passThrough(url, mime string) *direct {
-	return &direct{Remote: Remote{URL: url, Referer: upstream.Referer(url)}, mime: mime, player: PlayerNative}
+func (s *Session) passThrough(url, referer, mime string) *direct {
+	return &direct{Remote: Remote{URL: url, Referer: referer}, mime: mime, player: PlayerNative}
 }
 
 func (s *Session) prepareFile(ctx context.Context, prepare func(context.Context) (*virtualfile.File, error)) (Media, error) {
@@ -207,12 +208,12 @@ func (s *Session) prepareFile(ctx context.Context, prepare func(context.Context)
 }
 
 // probeDuration 在后台读取直接转发的文件的时长，不影响起播。
-func (s *Session) probeDuration(url string) {
+func (s *Session) probeDuration(url, referer string) {
 	if s.HLSDirect || s.durations.Get(s.Song) > 0 {
 		return
 	}
 	go func() {
-		duration, err := mp4.Duration(s.ctx, url)
+		duration, err := mp4.Duration(s.ctx, url, referer)
 		if err == nil {
 			s.durations.Set(s.Song, int(duration/time.Second))
 		} else if !s.Stopped() {

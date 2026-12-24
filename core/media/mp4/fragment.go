@@ -16,17 +16,18 @@ const (
 
 // source 一个长度已知的上游文件，start 起已读取的 data 直接复用。
 type source struct {
-	url   string
-	total int64
-	start int64
-	data  []byte
+	url     string
+	referer string
+	total   int64
+	start   int64
+	data    []byte
 }
 
 func (s *source) read(ctx context.Context, r upstream.Range) ([]byte, error) {
 	if r.Start >= s.start && r.End <= s.start+int64(len(s.data)) {
 		return s.data[r.Start-s.start : r.End-s.start], nil
 	}
-	return upstream.FetchRange(ctx, s.url, r, s.total)
+	return upstream.FetchRange(ctx, s.url, r, s.total, s.referer)
 }
 
 // boxAt 读取 r 开头的 box 头部，返回类型、数据起点和 box 的范围。
@@ -61,12 +62,12 @@ type Fragment struct {
 func LoadFragment(ctx context.Context, url string, total int64, segment upstream.Range, prefix []byte) (*Fragment, error) {
 	if len(prefix) < 16 {
 		var err error
-		prefix, err = upstream.FetchRange(ctx, url, upstream.Range{Start: segment.Start, End: min(segment.End, segment.Start+fragmentPrefix)}, total)
+		prefix, err = upstream.FetchRange(ctx, url, upstream.Range{Start: segment.Start, End: min(segment.End, segment.Start+fragmentPrefix)}, total, upstream.Referer(url))
 		if err != nil {
 			return nil, err
 		}
 	}
-	src := &source{url: url, total: total, start: segment.Start, data: prefix}
+	src := &source{url: url, referer: upstream.Referer(url), total: total, start: segment.Start, data: prefix}
 	rest := segment
 	for range 16 {
 		kind, _, extent, err := src.boxAt(ctx, rest)
