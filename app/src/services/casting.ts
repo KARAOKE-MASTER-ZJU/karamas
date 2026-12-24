@@ -151,6 +151,7 @@ export const castingApi = {
   disconnect: async () => {
     await call<void>("disconnect_casting");
   },
+  castingResult: () => call<boolean>("casting_result"),
   poll: () => call<PlaybackState | null>("poll_playback"),
   refreshPlaylist: () => call<void>("refresh_playlist"),
   play: () => call<boolean>("play"),

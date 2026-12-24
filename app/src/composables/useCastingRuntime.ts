@@ -45,6 +45,19 @@ export function useCastingRuntime() {
         }
       },
     );
+    // 内嵌播放时没有控制界面，它留下的连接状态不会再更新。
+    watch(
+      () =>
+        casting.controllerBusy &&
+        playbackOutput.state.target.kind === "embedded" &&
+        !playbackOutput.state.switching,
+      (orphaned) => {
+        if (!orphaned) return;
+        void casting.takeOverConnection().catch((error: unknown) => {
+          notify(errorMessage(error), "error");
+        });
+      },
+    );
     watch(
       () => playbackOutput.videoOnly,
       (videoOnly) => {

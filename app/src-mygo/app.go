@@ -33,6 +33,8 @@ type App struct {
 	// casting 串行启动、断开和安装更新，避免停掉另一次启动刚开启的 Android 投屏服务。
 	// 持有期间会等待主线程，不能在主线程上获取。
 	casting sync.Mutex
+	// startErr 最近一次启动的错误，断开后清除，由 casting 保护。
+	startErr error
 
 	loginMu sync.Mutex
 	// cancelLogin 正在进行的扫码登录，取消后立即清空，不等它返回就能重新登录。

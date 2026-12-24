@@ -85,9 +85,13 @@ func (a *App) StartCasting(ctx context.Context, args struct {
 	RemoteControl  bool       `json:"remoteControl"`
 	Target         castTarget `json:"target"`
 	InitialQuality quality    `json:"initialQuality"`
-}) error {
+}) (err error) {
 	// 页面关闭会取消 ctx，启动和断开都照常做完。
 	ctx = context.WithoutCancel(ctx)
+	// 从检查参数和权限起就持有，CastingResult 才能等到这次启动的结果。
+	a.casting.Lock()
+	defer a.casting.Unlock()
+	defer func() { a.startErr = err }()
 	level, err := args.InitialQuality.parse()
 	if err != nil {
 		return err
@@ -120,8 +124,6 @@ func (a *App) StartCasting(ctx context.Context, args struct {
 	if err := ensureRoomAccess(ctx, server); err != nil {
 		return err
 	}
-	a.casting.Lock()
-	defer a.casting.Unlock()
 	if err := a.prepareStorage(); err != nil {
 		return err
 	}
@@ -155,11 +157,24 @@ func (a *App) DisconnectCasting(ctx context.Context) error {
 	ctx = context.WithoutCancel(ctx)
 	a.casting.Lock()
 	defer a.casting.Unlock()
+	a.startErr = nil
 	a.engine.Stop()
 	if err := localCommand.Broadcast(nil); err != nil {
 		return failure("LOCAL_COMMAND", err.Error())
 	}
 	return stopCastingService(ctx)
+}
+
+// CastingResult 等正在进行的启动或断开做完，返回是否已连接，启动失败时返回它的错误。
+// 发起操作的页面关闭后收不到结果，由留下的页面调用。
+func (a *App) CastingResult() (bool, error) {
+	a.casting.Lock()
+	defer a.casting.Unlock()
+	if a.startErr != nil {
+		return false, a.startErr
+	}
+	_, err := a.engine.Current()
+	return err == nil, nil
 }
 
 type enabledArgs struct {

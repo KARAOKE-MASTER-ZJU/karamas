@@ -113,6 +113,8 @@ export const useCastingStore = defineStore("casting", () => {
   const volume = computed(() => playback.value?.volume ?? null);
   const connecting = ref(false);
   const enteringRoom = ref(false);
+  // 控制界面是否正在连接、断开或进入房间。
+  const controllerBusy = ref(false);
   const controlling = ref(false);
   const recasting = ref(false);
   const refreshingPlaylist = ref(false);
@@ -271,22 +273,46 @@ export const useCastingStore = defineStore("casting", () => {
       activeDevice.value = device;
       syncLocalState();
     } catch (error) {
-      localCommand.value = null;
-      localReport = null;
-      // 输入校验等前置失败也需要停止旧会话，避免仍播放旧房间。
-      try {
-        await castingApi.disconnect();
-      } catch (cleanupError) {
-        throw Object.assign(
-          new Error(
-            `启动投屏失败：${errorMessage(error)}；清理会话失败：${errorMessage(cleanupError)}`,
-          ),
-          { cause: cleanupError },
-        );
-      }
-      throw Object.assign(new Error(`启动投屏失败：${errorMessage(error)}`), {
-        cause: error,
-      });
+      await abortStart(error);
+    } finally {
+      connecting.value = false;
+    }
+  }
+  async function abortStart(error: unknown): Promise<never> {
+    localCommand.value = null;
+    localReport = null;
+    // 输入校验等前置失败也需要停止旧会话，避免仍播放旧房间。
+    try {
+      await castingApi.disconnect();
+    } catch (cleanupError) {
+      throw Object.assign(
+        new Error(
+          `启动投屏失败：${errorMessage(error)}；清理会话失败：${errorMessage(cleanupError)}`,
+        ),
+        { cause: cleanupError },
+      );
+    }
+    throw Object.assign(new Error(`启动投屏失败：${errorMessage(error)}`), {
+      cause: error,
+    });
+  }
+  // 控制界面关闭后收不到它发起的连接或断开的结果，由播放文档接着等。
+  async function takeOverConnection() {
+    controllerBusy.value = false;
+    // 房间确认后才会启动会话，中途关闭时原来的会话没有变化。
+    enteringRoom.value = false;
+    if (!connecting.value) return;
+    ++revision;
+    playback.value = null;
+    activeDevice.value = null;
+    try {
+      // 启动失败会抛出错误，没有会话说明已经断开。
+      if (await castingApi.castingResult())
+        activeDevice.value = selectedDevice.value;
+      else selectedDevice.value = null;
+      syncLocalState();
+    } catch (error) {
+      await abortStart(error);
     } finally {
       connecting.value = false;
     }
@@ -520,6 +546,7 @@ export const useCastingStore = defineStore("casting", () => {
           activeDevice.value = view.activeDevice;
           connecting.value = view.connecting;
           enteringRoom.value = view.enteringRoom;
+          controllerBusy.value = view.connecting || view.enteringRoom;
           if (isPlaybackController)
             controllerPlayback.value = view.localPlayback;
           applyingConnection = false;
@@ -604,6 +631,7 @@ export const useCastingStore = defineStore("casting", () => {
     volume,
     connecting,
     enteringRoom,
+    controllerBusy,
     controlling,
     recasting,
     refreshingPlaylist,
@@ -613,6 +641,7 @@ export const useCastingStore = defineStore("casting", () => {
     busy,
     disconnectDisabled,
     connect,
+    takeOverConnection,
     enterRoom,
     leaveRoom,
     disconnect,
