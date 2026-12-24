@@ -93,7 +93,7 @@ async function leaveRoom() {
           v-if="casting.room"
           class="button text-button room-leave"
           type="button"
-          :disabled="casting.busy"
+          :disabled="casting.disconnectDisabled"
           @click="leaveRoom"
         >
           退出房间

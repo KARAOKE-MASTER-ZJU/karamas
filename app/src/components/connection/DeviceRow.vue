@@ -22,6 +22,8 @@ const props = defineProps<{
   showViaNetwork: boolean;
   status: "waiting" | "connecting" | "connected" | "disconnected" | null;
   disabled: boolean;
+  // 主按钮单独判断：已选中时点它是断开，不是连接。
+  selectDisabled: boolean;
 }>();
 const emit = defineEmits<{
   select: [device: CastDevice];
@@ -146,7 +148,7 @@ function address(device: CastDevice) {
       </button>
       <button
         class="button secondary"
-        :disabled="disabled"
+        :disabled="selectDisabled"
         @click="emit('select', device)"
       >
         {{

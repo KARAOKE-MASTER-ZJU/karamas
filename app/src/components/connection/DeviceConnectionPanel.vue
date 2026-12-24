@@ -237,6 +237,11 @@ async function selectDevice(device: CastDevice) {
         :show-via-network="showViaNetwork"
         :status="deviceStatus(row.device)"
         :disabled="casting.busy || resolvingDevice"
+        :select-disabled="
+          (isSelected(row.device)
+            ? casting.disconnectDisabled
+            : casting.busy) || resolvingDevice
+        "
         @select="selectDevice"
         @retry="retryDevice"
       />

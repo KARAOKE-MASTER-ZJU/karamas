@@ -128,6 +128,14 @@ export const useCastingStore = defineStore("casting", () => {
       changingRemoteControl.value,
   );
   const busy = computed(() => sessionBusy.value || controlling.value);
+  // 切换网页遥控要等点歌台确认，等待期间仍可断开和退出房间。
+  const disconnectDisabled = computed(
+    () =>
+      connecting.value ||
+      enteringRoom.value ||
+      changingDlnaProxy.value ||
+      controlling.value,
+  );
   const auth = useBilibiliStore();
   // 会话变化后丢弃尚未返回的旧状态，避免重连时界面回退。
   let revision = 0;
@@ -302,7 +310,7 @@ export const useCastingStore = defineStore("casting", () => {
     await startIfReady();
   }
   async function disconnect() {
-    if (busy.value) return;
+    if (disconnectDisabled.value) return;
     connecting.value = true;
     ++revision;
     try {
@@ -318,7 +326,7 @@ export const useCastingStore = defineStore("casting", () => {
   }
   // 退出房间要同时结束投屏会话，否则后台仍在同步歌单和自动切歌。
   async function leaveRoom() {
-    if (busy.value) return;
+    if (disconnectDisabled.value) return;
     await disconnect();
     room.value = null;
   }
@@ -603,6 +611,7 @@ export const useCastingStore = defineStore("casting", () => {
     connected,
     sessionBusy,
     busy,
+    disconnectDisabled,
     connect,
     enterRoom,
     leaveRoom,
