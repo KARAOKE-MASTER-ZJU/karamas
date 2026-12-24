@@ -235,7 +235,7 @@ async function logout() {
       />
       <SettingSwitch
         label="网页遥控"
-        description="允许同一房间的网页调节音量、进度、清晰度和播放状态。修改后立即生效。"
+        description="允许同一房间的网页调节音量、进度、清晰度、声音偏移、弹幕和播放状态。修改后立即生效。"
         :checked="casting.remoteControlEnabled"
         :busy="casting.changingRemoteControl"
         :disabled="casting.changingRemoteControl || casting.sessionBusy"

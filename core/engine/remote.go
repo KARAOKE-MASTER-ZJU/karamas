@@ -110,6 +110,20 @@ func (e *Engine) execute(c playlist.RemoteCommand) {
 			delta = -delta
 		}
 		err = e.ChangeVolume(e.ctx, delta)
+	case "setAudioDelay":
+		milliseconds, ok := c.Payload["milliseconds"].(float64)
+		if !ok {
+			logger.Warnf("遥控 setAudioDelay 缺少毫秒数")
+			return
+		}
+		_, err = e.SetAudioDelay(e.ctx, int(milliseconds))
+	case "setDanmaku":
+		enabled, ok := c.Payload["enabled"].(bool)
+		if !ok {
+			logger.Warnf("遥控 setDanmaku 缺少开关状态")
+			return
+		}
+		_, err = e.SetDanmaku(e.ctx, enabled)
 	case "setQuality":
 		qn, ok := number("qn")
 		quality, valid := model.QualityFromQN(uint32(min(qn, math.MaxInt32)))
@@ -232,22 +246,34 @@ func (r *remoteReporter) frame(state State) map[string]any {
 	if state.Song != nil && state.Song.URL == r.song && !state.Live {
 		qualities = qualityOptions(r.engine, r.items, state)
 	}
+	capabilities := map[string]any{
+		"absoluteVolume": state.Capabilities.AbsoluteVolume,
+		"seek":           state.Capabilities.Seek,
+		"quality":        len(qualities) > 0,
+	}
+	// 当前设备、连接方式或配置不支持的能力不上报，网页不显示对应控件；false 只表示当前歌曲不支持。
+	var audioDelay *int
+	if mode, ok := r.engine.mode(); ok && !mode.Direct() {
+		audioDelay = state.AudioDelay
+		capabilities["audioDelay"] = audioDelay != nil
+	}
+	if state.Danmaku != nil {
+		capabilities["danmaku"] = true
+	}
 	unknown := func(value int) *int { return optional(value, value >= 0) }
 	return map[string]any{
 		"v":    1,
 		"type": "remote:playback",
 		"playback": map[string]any{
-			"seq":       r.seq,
-			"position":  unknown(state.Current),
-			"duration":  unknown(state.Total),
-			"volume":    unknown(state.Volume),
-			"isPlaying": state.Playing,
-			"qualities": qualities,
-			"capabilities": map[string]any{
-				"absoluteVolume": state.Capabilities.AbsoluteVolume,
-				"seek":           state.Capabilities.Seek,
-				"quality":        len(qualities) > 0,
-			},
+			"seq":          r.seq,
+			"position":     unknown(state.Current),
+			"duration":     unknown(state.Total),
+			"volume":       unknown(state.Volume),
+			"isPlaying":    state.Playing,
+			"audioDelay":   audioDelay,
+			"danmaku":      state.Danmaku,
+			"qualities":    qualities,
+			"capabilities": capabilities,
 		},
 	}
 }
