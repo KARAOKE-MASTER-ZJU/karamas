@@ -252,13 +252,11 @@ func (e *Engine) SetQuality(ctx context.Context, quality model.Quality) error {
 }
 
 // SetChoice 同时切换清晰度和取源方式，返回生效后的选项。
-func (e *Engine) SetChoice(ctx context.Context, choice model.Choice) (model.Choice, error) {
+func (e *Engine) SetChoice(choice model.Choice) (model.Choice, error) {
 	if _, ok := e.mode(); !ok {
 		return model.Choice{}, cast.ErrUnsupported
 	}
-	ctx, cancel := e.command(ctx)
-	defer cancel()
-	if err := e.applyChoice(ctx, choice); err != nil {
+	if err := e.applyChoice(choice); err != nil {
 		return model.Choice{}, err
 	}
 	e.notify()
@@ -269,7 +267,7 @@ func (e *Engine) SetChoice(ctx context.Context, choice model.Choice) (model.Choi
 	return choice, nil
 }
 
-func (e *Engine) applyChoice(ctx context.Context, choice model.Choice) (err error) {
+func (e *Engine) applyChoice(choice model.Choice) (err error) {
 	e.gate.Lock()
 	actual, _ := e.choice()
 	restore := e.caster.SetChoice(choice)
@@ -289,11 +287,11 @@ func (e *Engine) applyChoice(ctx context.Context, choice model.Choice) (err erro
 		_, err = e.runPlayback(url, token, true)
 		return err
 	}
-	e.gate.Unlock()
 	if actual == choice {
+		e.gate.Unlock()
 		return nil
 	}
-	return e.caster.ApplyChoice(ctx)
+	return e.reload()
 }
 
 // choice 返回当前歌曲实际使用的清晰度和取源方式，尚未取源时 ok 为 false。

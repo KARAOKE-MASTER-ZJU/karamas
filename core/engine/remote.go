@@ -137,7 +137,7 @@ func (e *Engine) execute(c playlist.RemoteCommand) {
 				logger.Warnf("遥控 setQuality 的取源方式无效")
 				return
 			}
-			_, err = e.SetChoice(e.ctx, model.Choice{Quality: quality, Format: format})
+			_, err = e.SetChoice(model.Choice{Quality: quality, Format: format})
 		} else {
 			err = e.SetQuality(e.ctx, quality)
 		}

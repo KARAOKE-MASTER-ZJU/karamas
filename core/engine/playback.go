@@ -25,7 +25,7 @@ const (
 	Superseded Outcome = "superseded"
 )
 
-// playTask 一次在途的起播，token 是它的播放版本。
+// playTask 一次在途的起播或清晰度切换，token 是它的播放版本。
 type playTask struct {
 	token  uint64
 	cancel context.CancelCauseFunc
@@ -86,6 +86,32 @@ func (e *Engine) runPlayback(song string, token uint64, recast bool) (Outcome, e
 	return outcome, err
 }
 
+// reload 按保存的清晰度重新加载正在播放的歌曲。加载期间停止、换歌或重投会取消它，不算失败。
+// 调用时持有 Gate 的锁，由本函数释放。
+func (e *Engine) reload() error {
+	// 播放版本没有变化，先取消上一次切换，否则会被当成同一个任务。
+	e.cancelPlayback()
+	token := e.gate.Revision()
+	ctx, finish := e.beginPlayback(token)
+	e.gate.Unlock()
+	defer finish()
+	if err := e.playback.Lock(ctx); err != nil {
+		return nil
+	}
+	defer e.playback.Unlock()
+	e.gate.Lock()
+	revision := e.gate.Revision()
+	e.gate.Unlock()
+	if revision != token {
+		return nil
+	}
+	err := e.caster.ApplyChoice(ctx)
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
 // beginPlayback 取消上一个起播并登记新任务。会话已结束，或同版本的任务仍在进行时，返回已取消的 ctx。
 func (e *Engine) beginPlayback(token uint64) (ctx context.Context, finish func()) {
 	ctx, cancel := context.WithCancelCause(e.ctx)
@@ -119,7 +145,7 @@ func (e *Engine) starting() bool {
 	return e.active != nil && e.active.token == e.gate.Revision()
 }
 
-// cancelPlayback 取消在途的起播。
+// cancelPlayback 取消在途的起播或清晰度切换。
 func (e *Engine) cancelPlayback() {
 	e.activeMu.Lock()
 	defer e.activeMu.Unlock()

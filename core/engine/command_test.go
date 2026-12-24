@@ -25,9 +25,6 @@ func (pageCaster) SetAudioDelay(ctx context.Context, _ int) error        { retur
 func (pageCaster) AudioDelay() (int, bool)                               { return 0, true }
 func (pageCaster) SetDanmaku(ctx context.Context, _ bool) error          { return ctx.Err() }
 func (pageCaster) SetQuality(ctx context.Context, _ model.Quality) error { return ctx.Err() }
-func (pageCaster) ApplyChoice(ctx context.Context) error                 { return ctx.Err() }
-func (pageCaster) Quality() (model.Quality, bool)                        { return model.P720, true }
-func (pageCaster) Format() (model.Format, bool)                          { return model.MP4, true }
 
 // 页面跳转或关闭会取消它发起的调用。改变播放状态的命令仍要做完，查询可以随之放弃。
 func TestCommandsOutliveCallingPage(t *testing.T) {
@@ -61,10 +58,6 @@ func TestCommandsOutliveCallingPage(t *testing.T) {
 		{"声音偏移", func() error { _, err := e.SetAudioDelay(page, 100); return err }},
 		{"弹幕", func() error { _, err := e.SetDanmaku(page, true); return err }},
 		{"协议清晰度", func() error { return e.SetQuality(page, model.P720) }},
-		{"清晰度", func() error {
-			_, err := e.SetChoice(page, model.Choice{Quality: model.P1080, Format: model.MP4})
-			return err
-		}},
 		{"分 P", func() error {
 			// 房间里不是 B 站视频，走到识别这一步就说明请求没有被取消。
 			_, err := e.SelectPart(page, "A", 1)

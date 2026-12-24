@@ -247,7 +247,7 @@ func (a *App) SetQuality(ctx context.Context, args quality) (quality, error) {
 	if args.Format == nil {
 		return quality{QN: uint32(level)}, e.SetQuality(ctx, level)
 	}
-	choice, err := e.SetChoice(ctx, model.Choice{Quality: level, Format: *args.Format})
+	choice, err := e.SetChoice(model.Choice{Quality: level, Format: *args.Format})
 	return quality{uint32(choice.Quality), &choice.Format}, err
 }
 

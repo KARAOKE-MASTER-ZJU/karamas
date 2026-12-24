@@ -170,7 +170,7 @@ func (c *Caster) run(ctx context.Context, action Action) error {
 // load 加载歌曲，调用时持有 control。播放器拒绝媒体时换用其他取源方式。
 func (c *Caster) load(ctx context.Context, song string, position int, playing bool) error {
 	c.mu.Lock()
-	c.song, c.actual, c.live, c.report = song, nil, false, nil
+	c.song, c.live, c.report = song, false, nil
 	preferred, volume, muted := c.preferred, c.volume, c.muted
 	c.mu.Unlock()
 	return cast.LoadWithFallback(ctx, song, model.LocalMode(), func(allowed []model.Format) error {
@@ -272,6 +272,9 @@ func (c *Caster) PlaySong(ctx context.Context, song string) error {
 		return err
 	}
 	defer c.control.Unlock()
+	c.mu.Lock()
+	c.actual = nil
+	c.mu.Unlock()
 	return c.load(ctx, song, 0, true)
 }
 
