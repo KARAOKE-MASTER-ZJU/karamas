@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"karamas/core/lan"
@@ -32,13 +33,19 @@ type Device struct {
 	// UDN 描述中没有时为空，设备照常可用。
 	UDN string
 
-	kind     string
-	services []service
+	kind string
+	// urlBase 描述指定的相对地址基准，没有时为空。
+	urlBase  string
+	services []*service
 	// via 搜索时收到它回应的本机地址；手动输入或由公告发现时为零值。
 	via netip.Addr
 }
 
-type service struct{ kind, controlURL string }
+type service struct {
+	kind, controlURL string
+	// working 成功过的控制地址，还没有时为 nil。
+	working atomic.Pointer[controlEndpoint]
+}
 
 func (d *Device) serviceKinds() []string {
 	kinds := make([]string, len(d.services))
@@ -92,10 +99,11 @@ func parseDevice(location string, body []byte) (*Device, error) {
 		Location: location,
 		UDN:      node.Child("UDN").Text(),
 		kind:     node.Child("deviceType").Text(),
+		urlBase:  root.Child("URLBase").Text(),
 	}
 	if list := node.Child("serviceList"); list != nil {
 		for _, s := range list.Children {
-			d.services = append(d.services, service{s.Child("serviceType").Text(), s.Child("controlURL").Text()})
+			d.services = append(d.services, &service{kind: s.Child("serviceType").Text(), controlURL: s.Child("controlURL").Text()})
 		}
 	}
 	return d, nil

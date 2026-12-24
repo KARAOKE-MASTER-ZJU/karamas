@@ -180,70 +180,115 @@ func describeFault(status int, body []byte) string {
 }
 
 func (d *Device) service(kind string) *service {
-	i := slices.IndexFunc(d.services, func(s service) bool { return s.kind == kind })
+	i := slices.IndexFunc(d.services, func(s *service) bool { return s.kind == kind })
 	if i < 0 {
 		return nil
 	}
-	return &d.services[i]
+	return d.services[i]
 }
 
-// controlEndpoints 返回首选控制地址；描述给出完整地址时，另附同一路径在描述地址所在主机上的地址。
-func (d *Device) controlEndpoints(s *service) ([]string, error) {
-	base, err := url.Parse(d.Location)
-	if err != nil || base.Host == "" {
+type controlEndpoint struct {
+	url     string
+	timeout time.Duration
+}
+
+// controlEndpoints 返回候选控制地址，靠前的先试。common 是描述里没有写、但常见的控制路径。
+func (d *Device) controlEndpoints(s *service, common []string) ([]controlEndpoint, error) {
+	location, err := url.Parse(d.Location)
+	if err != nil || location.Host == "" {
 		return nil, errors.New("无法解析设备描述地址")
 	}
-	onHost := func(path string) string {
-		if !strings.HasPrefix(path, "/") {
-			path = "/" + path
+	var endpoints []controlEndpoint
+	add := func(at string, timeout time.Duration) {
+		if !slices.ContainsFunc(endpoints, func(e controlEndpoint) bool { return e.url == at }) {
+			endpoints = append(endpoints, controlEndpoint{at, timeout})
 		}
-		return base.Scheme + "://" + base.Host + path
 	}
+	origin := location.Scheme + "://" + location.Host
+	var resolved *url.URL
 	if u, err := url.Parse(s.controlURL); err == nil && u.IsAbs() && u.Host != "" {
-		return slices.Compact([]string{s.controlURL, onHost(u.RequestURI())}), nil
+		add(s.controlURL, config.SOAPTimeout)
+		add(origin+u.RequestURI(), config.SOAPTimeout)
+	} else {
+		// 相对地址本应以 URLBase 或描述地址为基准，但有的设备要按根目录访问，两种都试。
+		add(origin+"/"+strings.TrimPrefix(s.controlURL, "/"), config.SOAPTimeout)
+		if resolved = d.resolve(location, s.controlURL); resolved != nil {
+			add(origin+resolved.RequestURI(), config.SOAPTimeout)
+		}
 	}
-	return []string{onHost(s.controlURL)}, nil
+	for _, path := range common {
+		add(origin+path, fallbackTimeout)
+	}
+	if resolved != nil {
+		// URLBase 的主机可能是过期地址或 localhost，照用会把命令发给别的设备，所以只取它的端口。
+		// 端口也可能连不上，放在最后才不会挡住其他地址。
+		host := strings.TrimSuffix(location.Host, ":"+location.Port())
+		if port := resolved.Port(); port != "" {
+			host += ":" + port
+		}
+		add(resolved.Scheme+"://"+host+resolved.RequestURI(), config.SOAPTimeout)
+	}
+	return endpoints, nil
 }
 
-// transport 发送 AVTransport 动作。设备拒绝首选控制地址时，再尝试常见的控制路径。
-func (d *Device) transport(ctx context.Context, action string, retry bool, args ...string) (map[string]string, error) {
-	s := d.service(avTransport)
-	if s == nil {
-		return nil, errors.New("设备不支持AVTransport服务")
+// resolve 以 URLBase 为基准解析相对地址，没有可用的 URLBase 时以描述地址为基准；无法解析时返回 nil。
+func (d *Device) resolve(location *url.URL, ref string) *url.URL {
+	base := location
+	if u, err := url.Parse(d.urlBase); err == nil && u.Scheme == "http" && u.Host != "" {
+		base = u
 	}
-	endpoints, err := d.controlEndpoints(s)
+	u, err := base.Parse(ref)
+	if err != nil || u.Host == "" {
+		// 以 urn: 之类开头的路径会被当成其他协议。
+		u, err = base.Parse("./" + ref)
+	}
 	if err != nil {
-		return nil, err
+		return nil
 	}
-	primary := len(endpoints)
-	base, _ := url.Parse(d.Location)
-	for _, path := range fallbackPaths {
-		if at := base.Scheme + "://" + base.Host + path; !slices.Contains(endpoints, at) {
-			endpoints = append(endpoints, at)
+	return u
+}
+
+// invoke 向候选地址依次发送动作，设备拒绝时才换下一个。成功过的地址会记住，之后只用它。
+func (d *Device) invoke(ctx context.Context, s *service, common []string, c call) (map[string]string, error) {
+	var endpoints []controlEndpoint
+	if at := s.working.Load(); at != nil {
+		endpoints = []controlEndpoint{*at}
+	} else {
+		var err error
+		if endpoints, err = d.controlEndpoints(s, common); err != nil {
+			return nil, err
 		}
 	}
-	c := call{avTransport, action, append([]string{"InstanceID", "0"}, args...), retry}
 	var first error
-	for i, at := range endpoints {
-		timeout := config.SOAPTimeout
-		if i >= primary {
-			timeout = fallbackTimeout
-		}
-		fields, err := c.send(ctx, at, timeout)
+	for _, at := range endpoints {
+		fields, err := c.send(ctx, at.url, at.timeout)
 		if err == nil {
+			s.working.Store(&controlEndpoint{at.url, config.SOAPTimeout})
 			return fields, nil
 		}
 		if t, ok := errors.AsType[transportError](err); ok {
 			return nil, t.error
 		}
+		if len(endpoints) == 1 {
+			return nil, err
+		}
 		if first == nil {
 			first = err
 		}
-		logger.Debugf("[DLNA] %s端点失败，尝试下一个候选：端点=%s", action, at)
+		logger.Debugf("[DLNA] %s端点失败，尝试下一个候选：端点=%s", c.action, at.url)
 	}
-	err = fmt.Errorf("[DLNA] %s失败：所有控制端点均失败；首个失败原因=%w", action, first)
+	err := fmt.Errorf("[DLNA] %s失败：所有控制端点均失败；首个失败原因=%w", c.action, first)
 	logger.Warnf("%v", err)
 	return nil, err
+}
+
+// transport 发送 AVTransport 动作。描述中的控制地址不可用时，还会尝试常见的控制路径。
+func (d *Device) transport(ctx context.Context, action string, retry bool, args ...string) (map[string]string, error) {
+	s := d.service(avTransport)
+	if s == nil {
+		return nil, errors.New("设备不支持AVTransport服务")
+	}
+	return d.invoke(ctx, s, fallbackPaths, call{avTransport, action, append([]string{"InstanceID", "0"}, args...), retry})
 }
 
 // rendering 发送 RenderingControl 动作，只使用描述中的控制地址。
@@ -252,10 +297,5 @@ func (d *Device) rendering(ctx context.Context, action string, args ...string) (
 	if s == nil {
 		return nil, errors.New("设备不支持RenderingControl服务")
 	}
-	endpoints, err := d.controlEndpoints(s)
-	if err != nil {
-		return nil, err
-	}
-	c := call{renderingControl, action, append([]string{"InstanceID", "0", "Channel", "Master"}, args...), false}
-	return c.send(ctx, endpoints[0], config.SOAPTimeout)
+	return d.invoke(ctx, s, nil, call{renderingControl, action, append([]string{"InstanceID", "0", "Channel", "Master"}, args...), false})
 }
