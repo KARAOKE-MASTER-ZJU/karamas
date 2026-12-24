@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -155,17 +156,22 @@ func (c *Controller) Stop() {
 // Abandon 立即结束当前会话，只在应用退出时使用，不等待正在进行的启动。
 func (c *Controller) Abandon() { c.stop() }
 
-// SetRemoteEnabled 修改当前会话的遥控开关；未连接时由宿主保存偏好。
+// SetRemoteEnabled 修改当前会话的遥控开关；未连接或等待期间断开时由宿主保存偏好。
 func (c *Controller) SetRemoteEnabled(ctx context.Context, enabled bool) error {
+	// 等正在进行的启动完成；点歌台确认前不占用 lifecycle，期间可以断开。
 	c.lifecycle.Lock()
-	defer c.lifecycle.Unlock()
 	e := c.peek()
+	c.lifecycle.Unlock()
 	if e == nil {
 		return nil
 	}
 	ctx, cancel := e.command(ctx)
 	defer cancel()
-	return e.remote.SetEnabled(ctx, enabled)
+	err := e.remote.SetEnabled(ctx, enabled)
+	if errors.Is(err, errStopped) {
+		return nil
+	}
+	return err
 }
 
 // deviceIP 解析设备地址，媒体服务据此选择最接近的本机地址。

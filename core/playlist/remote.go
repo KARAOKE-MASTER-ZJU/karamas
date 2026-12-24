@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"karamas/core/parallel"
 )
 
 // remoteConfirmTimeout 切换遥控后等待点歌台确认的时间。
@@ -68,6 +70,8 @@ type Remote struct {
 	commands chan RemoteCommand
 	// frames 最新一帧还没发送的播放状态。
 	frames chan remoteFrame
+	// switching 串行开关切换，避免后一次切换影响前一次等待的结果。
+	switching parallel.Lock
 
 	mu      sync.Mutex
 	state   remoteState
@@ -77,11 +81,12 @@ type Remote struct {
 // NewRemote 创建遥控入口；registration 是每次建连后发送的注册帧。
 func NewRemote(registration []byte, enabled bool) *Remote {
 	return &Remote{
-		register: registration,
-		commands: make(chan RemoteCommand, 64),
-		frames:   make(chan remoteFrame, 1),
-		state:    remoteState{enabled: enabled},
-		changed:  make(chan struct{}),
+		register:  registration,
+		commands:  make(chan RemoteCommand, 64),
+		frames:    make(chan remoteFrame, 1),
+		switching: parallel.NewLock(),
+		state:     remoteState{enabled: enabled},
+		changed:   make(chan struct{}),
 	}
 }
 
@@ -139,6 +144,10 @@ func (r *Remote) SetEnabled(ctx context.Context, enabled bool) error {
 	if enabled && polling() {
 		return errors.New("HTTP 轮询模式不支持网页遥控")
 	}
+	if err := r.switching.Lock(ctx); err != nil {
+		return err
+	}
+	defer r.switching.Unlock()
 	done := false
 	r.update(func(s *remoteState) {
 		done = s.status.Phase == RemoteDisconnected || enabled && s.enabled && s.status.Phase == RemoteRegistered
