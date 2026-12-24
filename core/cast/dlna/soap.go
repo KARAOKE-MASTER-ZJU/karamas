@@ -22,9 +22,6 @@ import (
 var logger = log.New("DLNA")
 
 const (
-	avTransport      = "urn:schemas-upnp-org:service:AVTransport:1"
-	renderingControl = "urn:schemas-upnp-org:service:RenderingControl:1"
-
 	// 候选控制路径逐个尝试，单次期限短于首选路径。
 	fallbackTimeout = 1500 * time.Millisecond
 	maxSOAPBytes    = 1 << 20
@@ -179,12 +176,19 @@ func describeFault(status int, body []byte) string {
 	return fmt.Sprintf("%s，SOAP错误=%s %s", summary, first("未知", "errorCode"), first("未提供说明", "errorDescription", "faultstring"))
 }
 
-func (d *Device) service(kind string) *service {
-	i := slices.IndexFunc(d.services, func(s *service) bool { return s.kind == kind })
-	if i < 0 {
-		return nil
+// service 按名称查找服务，不限版本；设备声明了多个版本时优先用版本 1。
+func (d *Device) service(name string) *service {
+	prefix := "urn:schemas-upnp-org:service:" + name + ":"
+	var found *service
+	for _, s := range d.services {
+		if s.kind == prefix+"1" {
+			return s
+		}
+		if found == nil && strings.HasPrefix(s.kind, prefix) {
+			found = s
+		}
 	}
-	return d.services[i]
+	return found
 }
 
 type controlEndpoint struct {
@@ -284,18 +288,18 @@ func (d *Device) invoke(ctx context.Context, s *service, common []string, c call
 
 // transport 发送 AVTransport 动作。描述中的控制地址不可用时，还会尝试常见的控制路径。
 func (d *Device) transport(ctx context.Context, action string, retry bool, args ...string) (map[string]string, error) {
-	s := d.service(avTransport)
+	s := d.service("AVTransport")
 	if s == nil {
 		return nil, errors.New("设备不支持AVTransport服务")
 	}
-	return d.invoke(ctx, s, fallbackPaths, call{avTransport, action, append([]string{"InstanceID", "0"}, args...), retry})
+	return d.invoke(ctx, s, fallbackPaths, call{s.kind, action, append([]string{"InstanceID", "0"}, args...), retry})
 }
 
 // rendering 发送 RenderingControl 动作，只使用描述中的控制地址。
 func (d *Device) rendering(ctx context.Context, action string, args ...string) (map[string]string, error) {
-	s := d.service(renderingControl)
+	s := d.service("RenderingControl")
 	if s == nil {
 		return nil, errors.New("设备不支持RenderingControl服务")
 	}
-	return d.invoke(ctx, s, nil, call{renderingControl, action, append([]string{"InstanceID", "0", "Channel", "Master"}, args...), false})
+	return d.invoke(ctx, s, nil, call{s.kind, action, append([]string{"InstanceID", "0", "Channel", "Master"}, args...), false})
 }
