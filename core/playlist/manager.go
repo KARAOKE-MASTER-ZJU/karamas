@@ -152,7 +152,10 @@ func (m *Manager) update(update *summary) *Song {
 	}
 	logger.Warnf("切歌未能生效，重新投屏房间当前歌曲")
 	m.finishAdvanceLocked()
+	// 房间并没有换歌，已停止投屏时保持停止。
+	halted := m.Gate.halted
 	m.Gate.SwitchTo(m.room)
+	m.Gate.halted = halted
 	return m.room
 }
 

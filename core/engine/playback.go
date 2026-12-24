@@ -34,6 +34,11 @@ type playTask struct {
 // play 播放房间切换到的歌曲；设备已在播这首时不重复投屏。
 func (e *Engine) play(song string) (Outcome, error) {
 	e.gate.Lock()
+	if e.gate.Halted() {
+		// 提前换的歌还在起播时停止了投屏，点歌台随后确认的仍是这首，保持停止。
+		e.gate.Unlock()
+		return Superseded, nil
+	}
 	if e.gate.Confirmed(song) {
 		e.gate.Unlock()
 		return Played, nil
