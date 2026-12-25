@@ -24,14 +24,12 @@ _投屏页预览_
 
 前往 [GitHub Releases](https://github.com/KARAOKE-MASTER-ZJU/karamas/releases/latest)，选择对应系统和处理器的安装包。国内下载较慢时，可使用 [CNB 镜像](https://cnb.cool/KARAOKE-MASTER-ZJU/karamas/-/releases/latest)。
 
-当前正式版 v0.11.1 为 Rust 版，下表适用于该版本。从 v0.12.0 起改用 Go 和 MyGO，安装包名称和系统要求会有变化。
-
-| 平台               | 安装包 | 如何选择                                                                                     |
-| ------------------ | ------ | -------------------------------------------------------------------------------------------- |
-| Windows            | `.exe` | 常见 Intel / AMD 电脑选 `windows_x64`；ARM 电脑选 `windows_arm64`；32 位系统选 `windows_x86` |
-| macOS              | `.dmg` | Apple 芯片选 `darwin_aarch64`；Intel 芯片选 `darwin_x64`                                     |
-| Linux              | `.deb` | 适用于 Debian、Ubuntu 等系统；按处理器选择 `linux_amd64` 或 `linux_arm64`                    |
-| Android 7.0 及以上 | `.apk` | 常见手机选 `android-arm64-v8a`；其他架构可选 `armeabi-v7a`、`x86` 或 `x86_64`                |
+| 平台               | 安装包 | 如何选择                                                                   |
+| ------------------ | ------ | -------------------------------------------------------------------------- |
+| Windows 10 及以上  | `.exe` | 常见 Intel / AMD 电脑选 `amd64`；ARM 电脑选 `arm64`                        |
+| macOS 13 及以上    | `.dmg` | Apple 芯片选 `arm64`；Intel 芯片选 `amd64`                                 |
+| Linux              | `.deb` | 适用于 Debian 13、Ubuntu 24.04 及更高版本；按处理器选择 `amd64` 或 `arm64` |
+| Android 8.0 及以上 | `.apk` | 常见手机选 `android-arm64-v8a`；其他架构可选 `armeabi-v7a` 或 `x86_64`     |
 
 ## 开始使用
 
@@ -125,7 +123,4 @@ KARAM@S 基于 Go、MyGO、Vue 3 和 TypeScript 构建。环境准备、源码�
 - [ktv-casting](https://github.com/aspromise/ktv-casting)（作者 [aspromise](https://github.com/aspromise)）及其 [KARAOKE-MASTER-ZJU 分支](https://github.com/KARAOKE-MASTER-ZJU/ktv-casting)：本项目投屏核心的来源。
 - [hls.js](https://github.com/video-dev/hls.js)：本机播放器的 HLS 播放支持。
 - [mpegts.js](https://github.com/xqq/mpegts.js)：本机播放器的 FLV 播放支持。
-- [rupnp](https://github.com/jakobhellermann/rupnp) 及其 [aspromise 分支](https://github.com/aspromise/rupnp)：DLNA 设备描述解析与 UPnP 服务访问。
-- [innertube-rs](https://github.com/caya8205-2/innertube-rs)：YouTube 媒体信息获取与播放地址解析。
-- [mp4-rust](https://github.com/alfg/mp4-rust)：MP4 元数据与时长读取。
 - [bilikara](https://github.com/VZRXS/bilikara)：本地 / 有线投屏客户端，本项目参考了实现。
