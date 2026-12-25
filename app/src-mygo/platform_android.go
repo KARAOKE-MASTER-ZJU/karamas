@@ -67,8 +67,8 @@ func acquireMulticast(ctx context.Context) (release func()) {
 	}
 }
 
-func startCastingService(ctx context.Context, roomID string) error {
-	return withCode("ANDROID_SERVICE", android.StartCasting(ctx, roomID))
+func startCastingService(ctx context.Context) error {
+	return withCode("ANDROID_SERVICE", android.StartCasting(ctx))
 }
 
 func stopCastingService(ctx context.Context) error {

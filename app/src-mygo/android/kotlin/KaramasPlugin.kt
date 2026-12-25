@@ -96,7 +96,7 @@ class KaramasPlugin : MyGoPlugin {
             "releaseMulticast" -> reply.run { releaseMulticast(); success(null) }
             "cellularInternet" -> reply.success(routing.state())
             "setCellularInternet" -> setCellularInternet(args.getBoolean("enabled"), reply)
-            "startCasting" -> startCasting(args.getString("roomId"), reply)
+            "startCasting" -> startCasting(reply)
             "stopCasting" -> reply.run {
                 context.stopService(Intent(context, CastingService::class.java))
                 success(null)
@@ -164,7 +164,7 @@ class KaramasPlugin : MyGoPlugin {
         check.run()
     }
 
-    private fun startCasting(roomId: String, reply: PluginReply) {
+    private fun startCasting(reply: PluginReply) {
         val activity = activity()
         waiting += reply
         // 通知权限是可选的，只在用户没有拒绝过时询问；拒绝后照常启动前台服务。
@@ -172,13 +172,13 @@ class KaramasPlugin : MyGoPlugin {
             activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
             !activity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
         ) {
-            PluginHost.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) { startService(roomId, reply) }
+            PluginHost.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) { startService(reply) }
         } else {
-            startService(roomId, reply)
+            startService(reply)
         }
     }
 
-    private fun startService(roomId: String, reply: PluginReply) {
+    private fun startService(reply: PluginReply) {
         // 询问权限期间页面已关闭。
         if (reply !in waiting) return
         val receiver = object : ResultReceiver(main) {
@@ -191,7 +191,6 @@ class KaramasPlugin : MyGoPlugin {
         try {
             context.startForegroundService(
                 Intent(context, CastingService::class.java)
-                    .putExtra(CastingService.EXTRA_ROOM, roomId)
                     .putExtra(CastingService.EXTRA_RESULT, receiver),
             )
         } catch (error: Exception) {

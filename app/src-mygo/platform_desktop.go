@@ -21,8 +21,8 @@ func ensureNetworkAccess(context.Context) error { return nil }
 // acquireMulticast 取得搜索设备所需的组播权限，返回释放函数。
 func acquireMulticast(context.Context) (release func()) { return func() {} }
 
-func startCastingService(context.Context, string) error { return nil }
-func stopCastingService(context.Context) error          { return nil }
+func startCastingService(context.Context) error { return nil }
+func stopCastingService(context.Context) error  { return nil }
 
 func processAge() time.Duration { return 0 }
 

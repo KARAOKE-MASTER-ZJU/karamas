@@ -128,7 +128,7 @@ func (a *App) StartCasting(ctx context.Context, args struct {
 		return err
 	}
 	// 在仍可见时启动前台服务，避免连接设备期间切后台后无法再启动。
-	if err := startCastingService(ctx, roomID); err != nil {
+	if err := startCastingService(ctx); err != nil {
 		return err
 	}
 	if err := localCommand.Broadcast(nil); err != nil {

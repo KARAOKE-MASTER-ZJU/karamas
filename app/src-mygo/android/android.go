@@ -90,10 +90,10 @@ func SetCellularInternet(ctx context.Context, enabled bool) (state CellularInter
 }
 
 // StartCasting 启动前台服务，锁屏后继续投屏。
-func StartCasting(ctx context.Context, roomID string) error {
+func StartCasting(ctx context.Context) error {
 	permissions.Lock()
 	defer permissions.Unlock()
-	return run(ctx, "startCasting", map[string]string{"roomId": roomID})
+	return run(ctx, "startCasting", nil)
 }
 
 // StopCasting 停止前台服务。

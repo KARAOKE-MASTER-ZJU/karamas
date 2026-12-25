@@ -38,7 +38,7 @@ class CastingService : Service() {
         else intent.getParcelableExtra(EXTRA_RESULT)
         try {
             val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0
-            ServiceCompat.startForeground(this, 1, notification(intent.getStringExtra(EXTRA_ROOM).orEmpty()), type)
+            ServiceCompat.startForeground(this, 1, notification(), type)
             keepAwake()
             result?.send(0, Bundle())
         } catch (error: Exception) {
@@ -46,11 +46,11 @@ class CastingService : Service() {
             result?.send(1, Bundle().apply { putString("error", error.message) })
             stopSelf(startId)
         }
-        // 不保存旧房间，也不在进程被终止后自动重启空会话。
+        // 不在进程被终止后自动重启空会话。
         return START_NOT_STICKY
     }
 
-    private fun notification(room: String): Notification {
+    private fun notification(): Notification {
         val open = PendingIntent.getActivity(
             this, 0,
             Intent(this, MyGoActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
@@ -59,7 +59,8 @@ class CastingService : Service() {
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(applicationInfo.loadLabel(packageManager))
-            .setContentText("房间 $room 正在投屏，点此返回应用")
+            // 不写房间号：Android 15 起会把其中的数字当成验证码，屏幕共享时隐藏整个应用。
+            .setContentText("正在投屏，点此返回应用")
             .setContentIntent(open)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setOnlyAlertOnce(true)
@@ -85,7 +86,6 @@ class CastingService : Service() {
 
     companion object {
         private const val CHANNEL = "casting"
-        const val EXTRA_ROOM = "roomId"
         const val EXTRA_RESULT = "result"
     }
 }
