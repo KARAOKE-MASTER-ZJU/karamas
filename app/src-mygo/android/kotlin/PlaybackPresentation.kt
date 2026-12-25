@@ -3,9 +3,11 @@ package dev.mygo
 import android.app.Activity
 import android.app.Presentation
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.TypedValue
@@ -24,6 +26,7 @@ internal class PlaybackPresentation {
     private class Session(val window: WebWindow, var dialog: Presentation)
 
     private var session: Session? = null
+    private var turn: PhoneTurn? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private val identifyEnd = Runnable { endIdentify() }
@@ -48,9 +51,36 @@ internal class PlaybackPresentation {
             .put("height", mode.physicalHeight)
     }
 
+    private fun find(activity: Activity, output: String) = displays(activity).firstOrNull { id(it) == output }
+
+    private fun landscape(display: Display) = display.mode.let { it.physicalWidth >= it.physicalHeight }
+
+    /** 投到 [output] 需要手机横一下时显示加载页，随后依次调用 [turnPhone] 和 [uncover]。 */
+    fun cover(activity: Activity, output: String) {
+        // 更早的系统不通知投屏软件，它自己查看手机方向，手机转回竖屏后虚拟屏也会跟着转回去。
+        if (Build.VERSION.SDK_INT < 34) return
+        if (activity.resources.configuration.orientation != Configuration.ORIENTATION_PORTRAIT) return
+        if (find(activity, output)?.let(::landscape) ?: true) return
+        // 屏幕上还显示着编号时，系统同样不通知投屏软件。
+        endIdentify()
+        turn = PhoneTurn(activity)
+    }
+
+    /** 显示着加载页时把手机横过来，等 [output] 变成横屏后调用 [done]。 */
+    fun turnPhone(activity: Activity, output: String, done: () -> Unit) {
+        val turn = turn ?: return done()
+        turn.start({ find(activity, output)?.let(::landscape) ?: true }, done)
+    }
+
+    /** 手机转回竖屏、加载页收起后调用 [done]。 */
+    fun uncover(done: () -> Unit) {
+        val turn = turn ?: return done()
+        this.turn = null
+        turn.end(done)
+    }
+
     fun present(activity: Activity, window: WebWindow, output: String) {
-        val display = displays(activity).firstOrNull { id(it) == output }
-            ?: throw failure("所选屏幕已变化，请刷新屏幕列表。")
+        val display = find(activity, output) ?: throw failure("所选屏幕已变化，请刷新屏幕列表。")
         val previous = session
         // 切换屏幕时先解除旧屏的关闭回调，避免把画面移回。
         previous?.dialog?.setOnDismissListener(null)

@@ -79,9 +79,13 @@ class KaramasPlugin : MyGoPlugin {
         PluginHost.emit(ID, "closed")
     }
 
-    override fun call(method: String, args: JSONObject, reply: PluginReply) {
+    override fun call(method: String, args: JSONObject, reply: PluginReply) =
+        answer(reply) { dispatch(method, args, reply) }
+
+    // 操作中的错误作为调用结果返回。
+    private fun answer(reply: PluginReply, operation: () -> Unit) {
         try {
-            dispatch(method, args, reply)
+            operation()
         } catch (error: PluginFailure) {
             reply.failure(error)
         } catch (error: Exception) {
@@ -115,10 +119,13 @@ class KaramasPlugin : MyGoPlugin {
             }
             "displays" -> reply.success(JSONArray(playback.displays(activity()).map(playback::describe)))
             "identifyDisplays" -> playback.identify(activity(), args.getJSONArray("ids").strings()) { reply.success(null) }
-            "presentPlayback" -> reply.run {
-                playback.present(activity(), document(), args.getString("output"))
-                success(null)
+            "coverPhone" -> reply.run { playback.cover(activity(), args.getString("output")); success(null) }
+            "presentPlayback" -> args.getString("output").let { output ->
+                playback.turnPhone(activity(), output) {
+                    answer(reply) { playback.present(activity(), document(), output); reply.success(null) }
+                }
             }
+            "uncoverPhone" -> playback.uncover { reply.success(null) }
             "returnPlayback" -> reply.run { playback.close(); success(null) }
             else -> reply.failure(PluginFailure("NoMethod", method))
         }

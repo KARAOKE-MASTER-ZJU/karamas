@@ -8,6 +8,10 @@ import { useLocalPlayerShortcuts } from "@/composables/useLocalPlayerShortcuts";
 const props = defineProps<{ active: boolean; standalone: boolean }>();
 const casting = useCastingStore();
 const video = ref<HTMLVideoElement | null>(null);
+// Android 手机横屏时，浏览器会让视频自动全屏，画面在外接屏上也会被拿回手机显示。
+const presented = computed(
+  () => props.standalone && /Android/i.test(navigator.userAgent),
+);
 const { hasMedia, loading, error, needsGesture, startWithGesture, retry } =
   useLocalPlayer(video);
 useLocalPlayerShortcuts(
@@ -34,6 +38,7 @@ useLocalPlayerShortcuts(
     <video
       ref="video"
       :controls="hasMedia && !loading"
+      :controlslist="presented ? 'nofullscreen' : undefined"
       playsinline
       preload="metadata"
     />

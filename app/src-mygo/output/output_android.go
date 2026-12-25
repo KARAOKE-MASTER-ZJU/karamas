@@ -40,6 +40,14 @@ func (o *Output) apply(ctx context.Context, target Target) error {
 	if target.Kind == "embedded" {
 		return o.attach(ctx)
 	}
+	if err := android.CoverPhone(ctx, target.Display.ID); err != nil {
+		return err
+	}
+	defer func() {
+		if err := android.UncoverPhone(context.WithoutCancel(ctx)); err != nil {
+			logger.Warnf("无法收起投屏加载页：%v", err)
+		}
+	}()
 	if o.controller.Load() == nil {
 		controller, err := o.openController(ctx, mygo.WindowOptions{})
 		if err != nil {

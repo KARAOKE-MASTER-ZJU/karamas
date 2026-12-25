@@ -142,6 +142,15 @@ func IdentifyDisplays(ctx context.Context, ids []string) error {
 	return run(ctx, "identifyDisplays", map[string][]string{"ids": ids})
 }
 
+// CoverPhone 在 PresentPlayback 之前调用。output 是竖着的虚拟屏时，用加载页盖住手机屏幕，
+// PresentPlayback 会让手机短暂横过来，使虚拟屏变成横屏；投到其他屏幕时没有变化。
+func CoverPhone(ctx context.Context, output string) error {
+	return run(ctx, "coverPhone", map[string]string{"output": output})
+}
+
+// UncoverPhone 让手机转回竖屏并收起加载页，切换成功或失败后都要调用。
+func UncoverPhone(ctx context.Context) error { return run(ctx, "uncoverPhone", nil) }
+
 // PresentPlayback 把播放文档移到外接屏，页面不重新加载。
 func PresentPlayback(ctx context.Context, output string) error {
 	return run(ctx, "presentPlayback", map[string]string{"output": output})
