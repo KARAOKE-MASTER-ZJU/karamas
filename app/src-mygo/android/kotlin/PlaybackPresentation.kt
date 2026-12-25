@@ -30,7 +30,8 @@ internal class PlaybackPresentation {
 
     private val handler = Handler(Looper.getMainLooper())
     private val identifyEnd = Runnable { endIdentify() }
-    private var labels = emptyList<Presentation>()
+    /** 收起各块屏幕上编号的操作。 */
+    private var labels = emptyList<() -> Unit>()
     private var identified: (() -> Unit)? = null
 
     fun displays(activity: Activity): List<Display> {
@@ -55,14 +56,14 @@ internal class PlaybackPresentation {
 
     private fun landscape(display: Display) = display.mode.let { it.physicalWidth >= it.physicalHeight }
 
-    /** 投到 [output] 需要手机横一下时显示加载页，随后依次调用 [turnPhone] 和 [uncover]。 */
+    /** 收起屏幕编号，投到 [output] 需要手机横一下时显示加载页，随后依次调用 [turnPhone] 和 [uncover]。 */
     fun cover(activity: Activity, output: String) {
+        // 编号占着屏幕时画面投不上去，系统也不通知投屏软件。
+        endIdentify()
         // 更早的系统不通知投屏软件，它自己查看手机方向，手机转回竖屏后虚拟屏也会跟着转回去。
         if (Build.VERSION.SDK_INT < 34) return
         if (activity.resources.configuration.orientation != Configuration.ORIENTATION_PORTRAIT) return
         if (find(activity, output)?.let(::landscape) ?: true) return
-        // 屏幕上还显示着编号时，系统同样不通知投屏软件。
-        endIdentify()
         turn = PhoneTurn(activity)
     }
 
@@ -129,9 +130,8 @@ internal class PlaybackPresentation {
         if (labels.isNotEmpty()) throw failure("正在识别屏幕，请稍后再试。")
         val displays = displays(activity)
         if (ids.isEmpty() || ids != displays.map(::id)) throw failure("屏幕已变化，请刷新屏幕列表后重试。")
-        labels = displays.mapIndexed { index, display -> label(activity, display, index + 1) }
         try {
-            labels.forEach { it.show() }
+            displays.forEachIndexed { index, display -> labels += label(activity, display, index + 1) }
         } catch (error: Exception) {
             endIdentify()
             throw error
@@ -143,34 +143,49 @@ internal class PlaybackPresentation {
     /** 收起编号，页面销毁时提前调用。 */
     fun endIdentify() {
         handler.removeCallbacks(identifyEnd)
-        labels.forEach { it.dismiss() }
+        labels.forEach { it() }
         labels = emptyList()
         identified?.invoke()
         identified = null
     }
 
-    private fun label(activity: Activity, display: Display, number: Int): Presentation {
-        val dialog = Presentation(activity, display, android.R.style.Theme_Material_Dialog_NoActionBar)
+    /** 在 [display] 的左上角显示编号，返回收起它的操作。 */
+    private fun label(activity: Activity, display: Display, number: Int): () -> Unit {
+        val playing = session?.dialog?.takeIf { it.display.displayId == display.displayId }
+        val dialog = playing ?: Presentation(activity, display, android.R.style.Theme_Material_Dialog_NoActionBar)
         val density = dialog.resources.displayMetrics.density
-        dialog.setContentView(TextView(dialog.context).apply {
+        val size = (160 * density).toInt()
+        val margin = (24 * density).toInt()
+        val background = ColorDrawable(Color.rgb(27, 28, 32))
+        val label = TextView(dialog.context).apply {
             text = "$number"
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(230, 231, 235))
             setTextSize(TypedValue.COMPLEX_UNIT_DIP, 80f)
-        })
+        }
+        // 较新的 Android 上，一块外接屏只能有一个 Presentation，正在播放的屏幕直接把编号画在画面上。
+        if (playing != null) {
+            label.background = background
+            val layout = FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.START)
+            layout.setMargins(margin, margin, 0, 0)
+            playing.addContentView(label, layout)
+            return { (label.parent as? ViewGroup)?.removeView(label) }
+        }
+        dialog.setContentView(label)
         checkNotNull(dialog.window).apply {
-            setBackgroundDrawable(ColorDrawable(Color.rgb(27, 28, 32)))
+            setBackgroundDrawable(background)
             clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
             attributes = attributes.apply {
                 gravity = Gravity.TOP or Gravity.START
-                width = (160 * density).toInt()
-                height = width
-                x = (24 * density).toInt()
-                y = x
+                width = size
+                height = size
+                x = margin
+                y = margin
             }
         }
-        return dialog
+        dialog.show()
+        return dialog::dismiss
     }
 
     /** 铺满外接屏。网页视图的边距按手机的系统栏计算，在这里忽略。 */
